@@ -19,6 +19,9 @@ calloop-wayland-source = "0.4"
 calloop = "0.14"
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
+# MPRIS on the session bus (local only). blocking 1.7 keeps idle pool threads forever, each waking twice a second; 1.6 lets them exit
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+blocking = "=1.6.2"
 
 [workspace]
 

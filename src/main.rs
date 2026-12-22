@@ -8,6 +8,7 @@
 mod setup;
 mod app;
 mod i18n;
+mod mpris;
 mod mpv;
 mod play;
 

@@ -679,3 +679,60 @@ mod error_tests {
         assert_eq!(explain_error("something new"), "something new", "an unknown answer is shown as it is");
     }
 }
+
+#[cfg(test)]
+mod playlist_tests {
+    use super::*;
+
+    fn folder(name: &str, files: &[&str]) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("neri-play-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for f in files {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        d
+    }
+
+    // AP-2: a folder is a playlist in natural order; only media is in it; a file opens its whole folder
+    #[test]
+    fn a_folder_becomes_a_playlist_in_natural_order_with_only_media() {
+        let d = folder("list", &["ep10.mkv", "ep2.mkv", "ep1.MKV", "notes.txt", "cover.jpg", "song.flac"]);
+        std::fs::create_dir(d.join("sub.mp4")).unwrap(); // a folder named like a video is not a file
+        let names = |v: Vec<PathBuf>| v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let by_dir = names(siblings(&d));
+        assert_eq!(by_dir, ["ep1.MKV", "ep2.mkv", "ep10.mkv", "song.flac"]);
+        assert_eq!(names(siblings(&d.join("ep2.mkv"))), by_dir, "opening one file gives the same folder list");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_missing_folder_or_an_empty_one_is_an_empty_list_not_a_crash() {
+        assert!(siblings(Path::new("/nonexistent/neri-play-test/a.mkv")).is_empty());
+        let d = folder("empty", &[]);
+        assert!(siblings(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn media_is_told_by_extension_in_any_case_and_a_name_without_one_is_not_media() {
+        assert!(is_media(Path::new("a/B.MP4")) && is_media(Path::new("x.Flac")) && is_media(Path::new("x.opus")));
+        assert!(!is_media(Path::new("README")) && !is_media(Path::new("a.txt")), "no extension, or not a media one");
+        assert!(!is_media(Path::new(".mkv")), "a hidden file named like an extension has no extension");
+        for e in EXT {
+            assert_eq!(*e, e.to_lowercase(), "the list is lower case: {e}");
+        }
+        let mut s = EXT.to_vec();
+        s.sort();
+        s.dedup();
+        assert_eq!(s.len(), EXT.len(), "no extension twice");
+    }
+
+    #[test]
+    fn sizes_read_in_steps_and_a_negative_size_is_zero() {
+        assert!(human(-5).starts_with("0 "));
+        assert!(human(1536).starts_with("1.5 "));
+        assert!(human(5 * 1024 * 1024 * 1024).starts_with("5.0 "));
+        assert!(human(i64::MAX).contains('.'), "the biggest number still reads");
+    }
+}

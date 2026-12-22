@@ -17,6 +17,8 @@ desktop, and works on its own on any Wayland compositor: no neri shell needed.
 - Remembers where you stopped, with the audio and subtitle tracks (forgotten after a year unopened).
 - Speed, frame stepping, loop, a sharp «pixel» scaling for pixel art and old games, a frame saved as
   PNG into Pictures.
+- Shows up as an MPRIS player on the session bus (`playerctl`, media keys and the Neri bar's media
+  widget can see and control it; local D-Bus only).
 - Keeps the screen awake while playing, hides the cursor, shows the letterbox in the theme's colour.
 
 ## Install

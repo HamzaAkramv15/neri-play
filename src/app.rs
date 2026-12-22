@@ -95,6 +95,8 @@ pub struct App {
     quit: bool,
     title: String,
     ui_was: bool,
+    /// MPRIS on the session bus (None: no bus, the Player works as before)
+    mpris: Option<crate::mpris::Server>,
 }
 
 /// папка «изображения» из user-dirs.dirs: туда — сохранённые кадры
@@ -128,6 +130,16 @@ pub fn run(mut p: P) -> i32 {
             }
         })
         .expect("a11y channel");
+    // MPRIS: other programs see the Player and can pause, skip and seek it; their requests come to the loop as messages
+    let (mp_tx, mp_rx) = calloop::channel::channel::<crate::mpris::Cmd>();
+    handle
+        .insert_source(mp_rx, |e, _, app: &mut App| {
+            if let calloop::channel::Event::Msg(c) = e {
+                app.mpris_cmd(c);
+            }
+        })
+        .expect("mpris channel");
+    let mpris = crate::mpris::Server::start(mp_tx);
     let state = crate::paths::state_dir().join("play");
     let _ = std::fs::create_dir_all(&state);
     // позиции «продолжить с того же места» mpv не чистит сам: год не открывали — забыть
@@ -275,6 +287,7 @@ pub fn run(mut p: P) -> i32 {
         quit: false,
         title: String::new(),
         ui_was: true,
+        mpris,
     };
     handle
         .insert_source(Timer::from_duration(Duration::from_millis(100)), |_, _, app: &mut App| {
@@ -290,11 +303,56 @@ pub fn run(mut p: P) -> i32 {
             break;
         }
         app.flush();
+        app.mpris_sync();
     }
     0
 }
 
 impl App {
+    /// a request from another program over MPRIS, done the way the same button would be
+    fn mpris_cmd(&mut self, c: crate::mpris::Cmd) {
+        use crate::mpris::Cmd;
+        match c {
+            Cmd::Play if self.p.paused => self.p.btn("play"),
+            Cmd::Pause if !self.p.paused => self.p.btn("play"),
+            Cmd::PlayPause => self.p.btn("play"),
+            Cmd::Stop => {
+                if !self.p.paused {
+                    self.p.btn("play");
+                }
+                self.p.btn("start");
+            }
+            Cmd::Next => self.p.btn("next"),
+            Cmd::Prev => self.p.btn("prev"),
+            Cmd::SeekRel(s) => self.p.seek_rel(s),
+            Cmd::SeekAbs(t) if self.p.dur > 0.0 => self.p.seek_frac(t / self.p.dur, true),
+            Cmd::Volume(v) => self.p.set_volume(v * 100.0),
+            Cmd::Quit => self.quit = true,
+            _ => {}
+        }
+        self.effects();
+        self.dirty = true;
+    }
+
+    /// tell the bus what plays now (the bus thread only reads this snapshot)
+    fn mpris_sync(&mut self) {
+        let Some(m) = self.mpris.as_mut() else { return };
+        let p = &self.p;
+        let has_file = p.loaded && p.err.is_none();
+        let snap = crate::mpris::Snap {
+            has_file,
+            paused: p.paused,
+            title: if p.title.is_empty() { p.name() } else { p.title.clone() },
+            artist: p.artist.clone(),
+            url: p.path().map(|f| crate::mpris::url_of(&f.to_string_lossy())).unwrap_or_default(),
+            length_s: p.dur,
+            volume: p.volume / 100.0,
+            can_next: p.list.len() > 1 && p.idx + 1 < p.list.len(),
+            can_prev: p.list.len() > 1 && p.idx > 0,
+        };
+        m.publish(snap, p.pos);
+    }
+
     /// события mpv и новые кадры
     fn pump(&mut self) {
         while let Some(e) = self.mpv.event() {
