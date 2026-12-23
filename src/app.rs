@@ -97,11 +97,18 @@ pub struct App {
     ui_was: bool,
     /// MPRIS on the session bus (None: no bus, the Player works as before)
     mpris: Option<crate::mpris::Server>,
+    qio: calloop::channel::Sender<Qio>,
 }
 
 /// папка «изображения» из user-dirs.dirs: туда — сохранённые кадры
 fn pictures() -> std::path::PathBuf {
     crate::paths::pictures()
+}
+
+/// the answer of a playlist dialog, which runs on its own thread so the window never waits for it
+enum Qio {
+    Saved(Result<std::path::PathBuf, String>),
+    Opened(Result<Vec<std::path::PathBuf>, String>),
 }
 
 pub fn run(mut p: P) -> i32 {
@@ -140,11 +147,30 @@ pub fn run(mut p: P) -> i32 {
         })
         .expect("mpris channel");
     let mpris = crate::mpris::Server::start(mp_tx);
+    let (qio_tx, qio_rx) = calloop::channel::channel::<Qio>();
+    handle
+        .insert_source(qio_rx, |e, _, app: &mut App| {
+            if let calloop::channel::Event::Msg(m) = e {
+                match m {
+                    Qio::Saved(Ok(path)) => app.p.toast(crate::tf!("список сохранён: {}", "playlist saved: {}", "lista salva: {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
+                    Qio::Saved(Err(e)) => app.p.toast(crate::tf!("список не сохранился: {}", "the playlist was not saved: {}", "a lista não foi salva: {}", e)),
+                    Qio::Opened(Ok(list)) => app.p.queue_replace(list),
+                    Qio::Opened(Err(e)) => app.p.toast(crate::tf!("список не открылся: {}", "the playlist did not open: {}", "a lista não abriu: {}", e)),
+                }
+                app.effects();
+                app.dirty = true;
+            }
+        })
+        .expect("queue channel");
     let state = crate::paths::state_dir().join("play");
     let _ = std::fs::create_dir_all(&state);
     // позиции «продолжить с того же места» mpv не чистит сам: год не открывали — забыть
     let wl = state.join("watch_later");
     std::thread::spawn(move || crate::paths::tidy(&wl, 365, 64 << 20));
+    let prefs_path = state.join("prefs");
+    let prefs = std::fs::read_to_string(&prefs_path).map(|t| crate::extras::Prefs::parse(&t)).unwrap_or_default();
+    p.prefs = prefs.clone();
+    p.prefs_path = Some(prefs_path);
     let pics = pictures();
     let opts: Vec<(&str, String)> = vec![
         ("config", "no".into()),
@@ -157,6 +183,7 @@ pub fn run(mut p: P) -> i32 {
         ("osd-level", "0".into()),
         ("idle", "yes".into()),
         ("keep-open", "yes".into()),
+        ("gapless-audio", prefs.mpv_gapless().into()),
         ("audio-client-name", "neri-play".into()),
         ("volume-max", "130".into()),
         ("sub-auto", "fuzzy".into()),
@@ -292,6 +319,7 @@ pub fn run(mut p: P) -> i32 {
         title: String::new(),
         ui_was: true,
         mpris,
+        qio: qio_tx,
     };
     handle
         .insert_source(Timer::from_duration(Duration::from_millis(100)), |_, _, app: &mut App| {
@@ -487,6 +515,22 @@ impl App {
                     self.mpv.cmd(&a);
                 }
                 Fx::Set(k, v) => self.mpv.set(k, &v),
+                Fx::QueueSave => {
+                    let (tx, list) = (self.qio.clone(), self.p.list.clone());
+                    std::thread::spawn(move || {
+                        if let Some(path) = crate::queue::pick(true, &crate::queue::start_dir()) {
+                            let _ = tx.send(Qio::Saved(crate::queue::save(&path, &list).map(|_| path)));
+                        }
+                    });
+                }
+                Fx::QueueOpen => {
+                    let tx = self.qio.clone();
+                    std::thread::spawn(move || {
+                        if let Some(path) = crate::queue::pick(false, &crate::queue::start_dir()) {
+                            let _ = tx.send(Qio::Opened(crate::queue::load(&path)));
+                        }
+                    });
+                }
             }
         }
         let t = self.p.win_title();
@@ -610,8 +654,8 @@ impl App {
         let step = if s { 1.0 } else if c { 30.0 } else { 5.0 };
         match e.keysym {
             Keysym::Escape => {
-                if p.chap_panel {
-                    p.chap_panel = false;
+                if p.panel_open() {
+                    p.close_panels();
                 } else if p.info {
                     p.info = false;
                 } else if p.full {
@@ -647,6 +691,8 @@ impl App {
                 20 => p.btn("sleep"),      // t
                 48 => p.btn("ab"),         // b
                 35 => p.btn("chapters"),   // h
+                22 => p.btn("queue"),      // u
+                34 => p.btn("sound"),      // g
                 44 if c => p.sub_delay_step(0.0), // ctrl+z
                 44 if s => p.sub_delay_step(0.1), // shift+z
                 44 => p.sub_delay_step(-0.1),     // z
@@ -697,7 +743,7 @@ impl App {
                     self.p.active_at = Instant::now();
                 }
                 let z = self.zone_at(x, y);
-                self.p.over_ui = matches!(z.as_ref().map(|z| &z.act), Some(Act::Btn(_) | Act::Chap(_) | Act::Block | Act::Seek | Act::Vol));
+                self.p.over_ui = matches!(z.as_ref().map(|z| &z.act), Some(Act::Btn(_) | Act::Chap(_) | Act::Q(..) | Act::Eq(_) | Act::Block | Act::Seek | Act::Vol));
                 match self.drag {
                     Some(Drag::Seek(x0, x1)) => {
                         let k = Self::frac_in(x, x0, x1);
@@ -712,7 +758,7 @@ impl App {
                     }
                     None => {
                         let shape = match z.map(|z| z.act) {
-                            Some(Act::Btn(_) | Act::Chap(_) | Act::Seek | Act::Vol) => Shape::Pointer,
+                            Some(Act::Btn(_) | Act::Chap(_) | Act::Q(..) | Act::Eq(_) | Act::Seek | Act::Vol) => Shape::Pointer,
                             _ => Shape::Default,
                         };
                         if moved || !self.cursor_hidden {
@@ -774,6 +820,15 @@ impl App {
                             match a {
                                 Act::Btn(b) => self.p.btn(b),
                                 Act::Chap(i) => self.p.chapter_goto(i),
+                                Act::Q(i, "go") => self.p.queue_play(i),
+                                Act::Q(i, "up") => self.p.queue_move(i, -1),
+                                Act::Q(i, "down") => self.p.queue_move(i, 1),
+                                Act::Q(i, "del") => self.p.queue_remove(i),
+                                Act::Eq(i) => {
+                                    if let Some(e) = crate::extras::Eq::ALL.get(i) {
+                                        self.p.set_eq(*e);
+                                    }
+                                }
                                 _ => {}
                             }
                         }

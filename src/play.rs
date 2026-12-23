@@ -6,7 +6,7 @@ use crate::font::PX;
 use crate::gfx::{BoxStyle, R};
 use crate::ui::{Cur, Tone};
 use std::path::{Path, PathBuf};
-use crate::extras::{self, AbLoop, Chapter, Sleep, Speeds};
+use crate::extras::{self, AbLoop, Chapter, Eq, Prefs, Sleep, Speeds};
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +18,10 @@ pub enum Act {
     Btn(&'static str),
     /// a row of the chapter list
     Chap(usize),
+    /// a button inside a queue row: the entry and what it does ("go", "up", "down", "del")
+    Q(usize, &'static str),
+    /// a sound preset of the sound panel
+    Eq(usize),
 }
 
 impl neri_px::ui::Action for Act {
@@ -33,6 +37,9 @@ pub enum Fx {
     Fullscreen(bool),
     Cmd(Vec<String>),
     Set(&'static str, String),
+    /// ask for a playlist file and save the queue there / read one
+    QueueSave,
+    QueueOpen,
 }
 
 /// что открывается: видео и музыка
@@ -81,6 +88,11 @@ pub struct P {
     pub chapters: Vec<Chapter>,
     pub chap_panel: bool,
     pub sub_delay: f64,
+    pub queue_panel: bool,
+    pub sound_panel: bool,
+    pub eq: Eq,
+    pub prefs: Prefs,
+    pub prefs_path: Option<PathBuf>,
     pub pixel: bool,
     /// у файла есть картинка (видео или обложка)
     pub video: bool,
@@ -140,6 +152,11 @@ impl P {
             chapters: vec![],
             chap_panel: false,
             sub_delay: 0.0,
+            queue_panel: false,
+            sound_panel: false,
+            eq: Eq::Flat,
+            prefs: Prefs::default(),
+            prefs_path: None,
             pixel: false,
             video: false,
             loaded: false,
@@ -341,6 +358,92 @@ impl P {
         }
     }
 
+    /// one panel at a time: opening one closes the others, opening the open one closes it
+    pub fn open_panel(&mut self, which: &str) {
+        let was = match which {
+            "chapters" => self.chap_panel,
+            "queue" => self.queue_panel,
+            _ => self.sound_panel,
+        };
+        self.close_panels();
+        match which {
+            "chapters" => self.chap_panel = !was,
+            "queue" => self.queue_panel = !was,
+            _ => self.sound_panel = !was,
+        }
+    }
+
+    pub fn panel_open(&self) -> bool {
+        self.chap_panel || self.queue_panel || self.sound_panel
+    }
+
+    pub fn close_panels(&mut self) {
+        self.chap_panel = false;
+        self.queue_panel = false;
+        self.sound_panel = false;
+    }
+
+    /// move queue entry `i` one place up (-1) or down (1), in our list and in mpv's
+    pub fn queue_move(&mut self, i: usize, d: i32) {
+        let to = if d < 0 { i.checked_sub(1) } else { Some(i + 1) };
+        let Some(to) = to else { return };
+        if crate::queue::move_item(&mut self.list, &mut self.idx, i, to) {
+            let (a, b) = crate::queue::mpv_move(i, to);
+            self.cmd(&["playlist-move", &a.to_string(), &b.to_string()]);
+        }
+    }
+
+    pub fn queue_remove(&mut self, i: usize) {
+        if crate::queue::remove_item(&mut self.list, &mut self.idx, i) {
+            self.cmd(&["playlist-remove", &i.to_string()]);
+        } else if i == self.idx {
+            self.toast(crate::i18n::tr("играющее убрать нельзя"));
+        }
+    }
+
+    pub fn queue_play(&mut self, i: usize) {
+        if i < self.list.len() && i != self.idx {
+            self.cmd(&["playlist-play-index", &i.to_string()]);
+        }
+    }
+
+    /// a playlist was read: it replaces the queue and plays from its first entry
+    pub fn queue_replace(&mut self, list: Vec<PathBuf>) {
+        if list.is_empty() {
+            return;
+        }
+        self.cmd(&["loadfile", &list[0].to_string_lossy(), "replace"]);
+        for f in &list[1..] {
+            self.cmd(&["loadfile", &f.to_string_lossy(), "append"]);
+        }
+        self.list = list;
+        self.idx = 0;
+        self.loaded = false;
+        self.err = None;
+        self.chapters.clear();
+    }
+
+    pub fn set_eq(&mut self, e: Eq) {
+        self.eq = e;
+        self.fx.push(Fx::Set("af", e.mpv_af().to_string()));
+        self.toast(crate::tf!("звук: {}", "sound: {}", "som: {}", crate::i18n::tr(e.label())));
+    }
+
+    pub fn toggle_gapless(&mut self) {
+        self.prefs.gapless = !self.prefs.gapless;
+        self.fx.push(Fx::Set("gapless-audio", self.prefs.mpv_gapless().into()));
+        if let Some(path) = self.prefs_path.clone() {
+            let saved = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| neri_px::paths::write_atomic(&path, &self.prefs.render()));
+            if let Err(e) = saved {
+                let e = format!("{}: {e}", path.display());
+                eprintln!("neri-play: preferences not saved: {e}");
+                self.toast(crate::tf!("настройка не сохранилась: {}", "the setting was not saved: {}", "a configuração não foi salva: {}", e));
+                return;
+            }
+        }
+        self.toast(if self.prefs.gapless { crate::i18n::tr("треки идут без пауз") } else { crate::i18n::tr("между треками есть пауза") });
+    }
+
     pub fn sub_delay_step(&mut self, d: f64) {
         let n = if d == 0.0 { 0.0 } else { extras::step_delay(self.sub_delay, d) };
         self.sub_delay = n;
@@ -402,9 +505,14 @@ impl P {
                 if self.chapters.is_empty() {
                     self.toast(crate::i18n::tr("в файле нет глав"));
                 } else {
-                    self.chap_panel = !self.chap_panel;
+                    self.open_panel("chapters");
                 }
             }
+            "queue" => self.open_panel("queue"),
+            "sound" => self.open_panel("sound"),
+            "qsave" => self.fx.push(Fx::QueueSave),
+            "qopen" => self.fx.push(Fx::QueueOpen),
+            "gapless" => self.toggle_gapless(),
             "chprev" => self.chapter_step(-1),
             "chnext" => self.chapter_step(1),
             _ => {}
@@ -574,6 +682,14 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
         chapters(ui, p, w, h);
         drew = true;
     }
+    if p.queue_panel {
+        queue(ui, p, w, h);
+        drew = true;
+    }
+    if p.sound_panel {
+        sound(ui, p, w);
+        drew = true;
+    }
     if let Some((s, born)) = &p.toast {
         if born.elapsed().as_millis() < 2600 {
             drew = true;
@@ -737,6 +853,10 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
     if !p.chapters.is_empty() {
         extra.push((crate::tf!("главы {}", "chapters {}", "capítulos {}", p.chapters.len()), "chapters", p.chap_panel, true));
     }
+    if p.list.len() > 1 {
+        extra.push((crate::tf!("очередь {}", "queue {}", "fila {}", p.list.len()), "queue", p.queue_panel, true));
+    }
+    extra.push((crate::i18n::tr("эквалайзер").to_string(), "sound", p.sound_panel || p.eq != Eq::Flat, p.loaded));
     for (label, a, sel, on) in extra {
         let bw = ui.f.width(PX, &label) + 16;
         if rx - bw > left_end + 130 {
@@ -800,6 +920,8 @@ fn tip(a: &str) -> &'static str {
         "sleep" => "таймер сна · t",
         "ab" => "повтор отрезка A-B · b",
         "chapters" => "главы · h",
+        "queue" => "очередь · u",
+        "sound" => "эквалайзер · g",
         _ => "",
     }
 }
@@ -838,6 +960,88 @@ fn chapters(ui: &mut Ui, p: &P, w: i32, h: i32) {
         ui.cv.text_right(ui.f, PX, R::new(line.x, y, line.w - 6, row - 2), &time, t.text_faint);
         y += row;
     }
+}
+
+/// the name of a queue entry: the file name without its folder and extension, a link as it is
+fn entry_name(f: &Path) -> String {
+    let s = f.to_string_lossy();
+    if s.contains("://") {
+        return s.to_string();
+    }
+    f.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| s.to_string())
+}
+
+/// the play queue: a row per entry (click to play it), buttons to move it up or down and to take it out; save and open a playlist below
+fn queue(ui: &mut Ui, p: &P, w: i32, h: i32) {
+    let t = ui.t;
+    let row = 26;
+    let fit = (((h - 46 - 100 - 80) / row).max(3) as usize).min(p.list.len().max(1));
+    let first = p.idx.saturating_sub(fit / 2).min(p.list.len().saturating_sub(fit));
+    let pw = (w * 3 / 5).clamp(300, 460).min(w - 24);
+    let r = R::new(12, 46, pw, 80 + fit as i32 * row);
+    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    ui.zone(r, Act::Block, Cur::Default);
+    ui.cv.fill(R::new(r.x + 12, r.y + 15, 6, 6), t.red);
+    let head = crate::tf!("очередь: {} из {}", "queue: {} of {}", "fila: {} de {}", p.idx + 1, p.list.len());
+    ui.cv.text_in(ui.f, PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), &head, t.text);
+    let mut y = r.y + 36;
+    let bs = 22;
+    for i in first..(first + fit).min(p.list.len()) {
+        let line = R::new(r.x + 6, y, r.w - 12, row - 2);
+        let cur = i == p.idx;
+        if cur {
+            ui.cv.fill(line, t.surface_hi);
+            ui.cv.fill(R::new(line.x, line.y, 3, line.h), t.red);
+        }
+        let btns = 3 * (bs + 2);
+        let name = R::new(line.x, y, line.w - btns - 4, row - 2);
+        ui.zone(name, Act::Q(i, "go"), Cur::Pointer);
+        if !cur && p.ptr.is_some_and(|(x, yy)| name.contains(x, yy)) {
+            ui.cv.fill(line, t.surface);
+        }
+        ui.cv.text_in(ui.f, PX, R::new(name.x + 10, y, name.w - 10, row - 2), &format!("{}. {}", i + 1, entry_name(&p.list[i])), if cur { t.text } else { t.text_dim });
+        let mut bx = line.right() - btns;
+        for (icon, kind, on) in [("up", "up", i > 0), ("down", "down", i + 1 < p.list.len()), ("close", "del", !cur && p.list.len() > 1)] {
+            ui.button(R::new(bx, y, bs, row - 2), "", icon, Tone::Ghost, false, on, Act::Q(i, kind));
+            bx += bs + 2;
+        }
+        y += row;
+    }
+    let by = r.bottom() - 36;
+    let sw = ui.w(PX, &crate::i18n::tr("сохранить")) + 36;
+    ui.button(R::new(r.x + 10, by, sw, 28), &crate::i18n::tr("сохранить"), "save", Tone::Ghost, false, true, Act::Btn("qsave"));
+    let ow = ui.w(PX, &crate::i18n::tr("открыть список")) + 36;
+    ui.button(R::new(r.x + 18 + sw, by, ow, 28), &crate::i18n::tr("открыть список"), "folder", Tone::Ghost, false, true, Act::Btn("qopen"));
+}
+
+/// the equalizer presets as a plain list, and the gapless switch
+fn sound(ui: &mut Ui, p: &P, w: i32) {
+    let t = ui.t;
+    let row = 26;
+    let pw = (w / 2).clamp(260, 360).min(w - 24);
+    let r = R::new(12, 46, pw, 80 + Eq::ALL.len() as i32 * row);
+    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    ui.zone(r, Act::Block, Cur::Default);
+    ui.cv.fill(R::new(r.x + 12, r.y + 15, 6, 6), t.red);
+    ui.cv.text_in(ui.f, PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), &crate::i18n::tr("эквалайзер"), t.text);
+    let mut y = r.y + 36;
+    for (i, e) in Eq::ALL.iter().enumerate() {
+        let line = R::new(r.x + 6, y, r.w - 12, row - 2);
+        let cur = *e == p.eq;
+        if cur {
+            ui.cv.fill(line, t.surface_hi);
+            ui.cv.fill(R::new(line.x, line.y, 3, line.h), t.red);
+        }
+        ui.zone(line, Act::Eq(i), Cur::Pointer);
+        if !cur && p.ptr.is_some_and(|(x, yy)| line.contains(x, yy)) {
+            ui.cv.fill(line, t.surface);
+        }
+        ui.cv.text_in(ui.f, PX, R::new(line.x + 10, y, line.w - 10, row - 2), &crate::i18n::tr(e.label()), if cur { t.text } else { t.text_dim });
+        y += row;
+    }
+    let label = if p.prefs.gapless { crate::i18n::tr("без пауз между треками: да") } else { crate::i18n::tr("без пауз между треками: нет") };
+    let gw = (ui.w(PX, &label) + 24).min(r.w - 20);
+    ui.button(R::new(r.x + 10, r.bottom() - 36, gw, 28), &label, "", Tone::Ghost, p.prefs.gapless, true, Act::Btn("gapless"));
 }
 
 fn info(ui: &mut Ui, p: &P, w: i32) {
@@ -1081,5 +1285,91 @@ mod feature_tests {
         assert_eq!(sets(&p, "sub-delay"), ["0.1", "0.2", "0.3"]);
         p.sub_delay_step(0.0);
         assert_eq!(sets(&p, "sub-delay").last().map(|s| s.as_str()), Some("0"), "ctrl+z resets");
+    }
+
+    fn cmds(p: &P) -> Vec<Vec<String>> {
+        p.fx.iter().filter_map(|f| if let Fx::Cmd(a) = f { Some(a.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_queue_buttons_change_our_list_and_tell_mpv_the_same() {
+        let mut p = player(&["/m/a.mp3", "/m/b.mp3", "/m/c.mp3", "/m/d.mp3"]);
+        p.idx = 1;
+        p.queue_move(2, 1);
+        assert_eq!(p.list[3], PathBuf::from("/m/c.mp3"));
+        assert_eq!(cmds(&p), vec![vec!["playlist-move", "2", "4"]], "mpv puts it before entry 4, the end");
+        p.fx.clear();
+        p.queue_move(0, -1);
+        p.queue_move(3, 1);
+        assert!(p.fx.is_empty(), "the top cannot go up and the bottom cannot go down");
+        p.queue_move(1, -1);
+        assert_eq!(p.idx, 0, "the playing entry moved with its file");
+        assert_eq!(p.list[0], PathBuf::from("/m/b.mp3"));
+        p.fx.clear();
+        p.queue_remove(0);
+        assert!(p.fx.is_empty() && p.toast.is_some(), "what plays is not removed, and the person is told");
+        p.queue_remove(2);
+        assert_eq!(cmds(&p), vec![vec!["playlist-remove", "2"]]);
+        assert_eq!(p.list.len(), 3);
+        p.fx.clear();
+        p.queue_play(2);
+        assert_eq!(cmds(&p), vec![vec!["playlist-play-index", "2"]]);
+        p.fx.clear();
+        p.queue_play(0);
+        p.queue_play(99);
+        assert!(p.fx.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_playlist_replaces_the_queue_and_starts_at_its_first_entry() {
+        let mut p = player(&["/m/old.mp3"]);
+        p.loaded = true;
+        p.queue_replace(vec![PathBuf::from("/m/1.mp3"), PathBuf::from("/m/2.mp3")]);
+        assert_eq!(cmds(&p), vec![vec!["loadfile", "/m/1.mp3", "replace"], vec!["loadfile", "/m/2.mp3", "append"]]);
+        assert_eq!((p.list.len(), p.idx, p.loaded), (2, 0, false));
+        p.fx.clear();
+        p.queue_replace(vec![]);
+        assert!(p.fx.is_empty() && p.list.len() == 2, "an empty list changes nothing");
+    }
+
+    #[test]
+    fn one_panel_at_a_time() {
+        let mut p = player(&["/m/a.mp3"]);
+        p.open_panel("queue");
+        assert!(p.queue_panel && !p.sound_panel);
+        p.open_panel("sound");
+        assert!(p.sound_panel && !p.queue_panel, "opening one closes the other");
+        p.open_panel("sound");
+        assert!(!p.panel_open(), "the same key again closes it");
+    }
+
+    #[test]
+    fn a_sound_preset_sets_mpvs_filter_and_flat_clears_it() {
+        let mut p = player(&["/m/a.mp3"]);
+        p.set_eq(Eq::Bass);
+        assert_eq!(sets(&p, "af"), [Eq::Bass.mpv_af()]);
+        p.set_eq(Eq::Flat);
+        assert_eq!(sets(&p, "af").last().map(|s| s.as_str()), Some(""));
+        assert_eq!(p.eq, Eq::Flat);
+    }
+
+    #[test]
+    fn the_gapless_switch_is_applied_and_kept_and_a_bad_place_is_told() {
+        let d = std::env::temp_dir().join(format!("neri-play-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let f = d.join("prefs");
+        let mut p = player(&["/m/a.mp3"]);
+        p.prefs_path = Some(f.clone());
+        p.toggle_gapless();
+        assert_eq!(sets(&p, "gapless-audio"), ["no"]);
+        assert!(!Prefs::parse(&std::fs::read_to_string(&f).unwrap()).gapless);
+        p.toggle_gapless();
+        assert!(Prefs::parse(&std::fs::read_to_string(&f).unwrap()).gapless);
+        let mut q = player(&["/m/a.mp3"]);
+        q.prefs_path = Some(f.join("no/way"));
+        q.toggle_gapless();
+        assert_eq!(sets(&q, "gapless-audio"), ["no"], "it still applies for this run");
+        assert!(q.toast.as_ref().is_some_and(|t| t.0.contains("prefs")), "{:?}", q.toast);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

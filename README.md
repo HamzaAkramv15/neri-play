@@ -70,6 +70,11 @@ by commas.
 | H, Shift+N, Shift+P | list of chapters (when the file has them; click a row to go there), next and previous chapter |
 | Z, Shift+Z, Ctrl+Z | subtitles 0.1 s earlier, 0.1 s later, back to no delay |
 
+| U | the queue: click a row to play it, arrows move it, the cross takes it out (not the one that plays); buttons save the queue as an `.m3u` playlist (you choose the folder in the Files dialog) or open one |
+| G | sound presets: flat, bass, treble, voice (ffmpeg filters inside mpv), and a switch for gapless playback (on by default, kept between runs in `~/.local/state/neri/play/prefs`) |
+
+A `.m3u` or `.m3u8` file given to `neri-play` (or opened from Files) becomes the queue; relative paths are relative to the playlist.
+
 The speed you set with `[`, `]` or Backspace is remembered for the folder (in
 `~/.local/state/neri/play/speeds.tsv`) and used the next time something from that folder plays;
 normal speed is not stored. The sleep timer lives for the run only.

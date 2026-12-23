@@ -213,8 +213,117 @@ pub fn delay_text(d: f64) -> String {
     }
 }
 
+// ───────────────────────── equalizer presets ─────────────────────────
+
+/// a plain list of sound presets, done with ffmpeg audio filters inside mpv
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Eq {
+    #[default]
+    Flat,
+    Bass,
+    Treble,
+    Voice,
+}
+
+impl Eq {
+    pub const ALL: [Eq; 4] = [Eq::Flat, Eq::Bass, Eq::Treble, Eq::Voice];
+
+    /// the value of mpv's `af` property ("" removes every filter)
+    pub fn mpv_af(self) -> &'static str {
+        match self {
+            Eq::Flat => "",
+            Eq::Bass => "lavfi=[bass=g=6:f=110]",
+            Eq::Treble => "lavfi=[treble=g=5:f=4000]",
+            Eq::Voice => "lavfi=[highpass=f=120,lowpass=f=7500,equalizer=f=2800:t=h:w=1800:g=4]",
+        }
+    }
+
+    /// the Russian label (the key of the translation tables)
+    pub fn label(self) -> &'static str {
+        match self {
+            Eq::Flat => "ровный звук",
+            Eq::Bass => "басы",
+            Eq::Treble => "высокие",
+            Eq::Voice => "голос",
+        }
+    }
+}
+
+// ───────────────────────── small preferences ─────────────────────────
+
+/// what the person set that stays between runs: lines `key=value` in `~/.local/state/neri/play/prefs`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prefs {
+    /// no gap between tracks (mpv `gapless-audio=yes`, which also joins tracks of different formats)
+    pub gapless: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Prefs {
+        Prefs { gapless: true }
+    }
+}
+
+impl Prefs {
+    pub fn parse(text: &str) -> Prefs {
+        let mut p = Prefs::default();
+        for l in text.lines() {
+            if let Some((k, v)) = l.split_once('=') {
+                if k.trim() == "gapless" {
+                    p.gapless = !matches!(v.trim(), "no" | "false" | "0");
+                }
+            }
+        }
+        p
+    }
+
+    pub fn render(&self) -> String {
+        format!("gapless={}\n", if self.gapless { "yes" } else { "no" })
+    }
+
+    /// the value of mpv's `gapless-audio` option
+    pub fn mpv_gapless(&self) -> &'static str {
+        if self.gapless {
+            "yes"
+        } else {
+            "no"
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_equalizer_list_is_flat_first_and_each_preset_has_its_own_filter() {
+        use super::Eq;
+        assert_eq!(Eq::ALL[0], Eq::Flat);
+        assert_eq!(Eq::Flat.mpv_af(), "", "flat removes the filters");
+        let mut seen = std::collections::HashSet::new();
+        for e in Eq::ALL {
+            assert!(seen.insert(e.mpv_af()), "{e:?} is its own sound");
+            let af = e.mpv_af();
+            assert!(af.is_empty() || (af.starts_with("lavfi=[") && af.ends_with(']')), "{af}");
+            assert!(!e.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_preferences_file_round_trips_and_a_bad_one_means_the_defaults() {
+        use super::Prefs;
+        assert!(Prefs::default().gapless);
+        for p in [Prefs { gapless: true }, Prefs { gapless: false }] {
+            assert_eq!(Prefs::parse(&p.render()), p);
+        }
+        assert_eq!(Prefs::parse(""), Prefs::default());
+        assert_eq!(Prefs::parse("junk\n=\ngapless\n"), Prefs::default());
+        assert!(!Prefs::parse("gapless = no").gapless);
+        assert_eq!(Prefs { gapless: false }.mpv_gapless(), "no");
+        assert_eq!(Prefs::default().mpv_gapless(), "yes");
+    }
+}
+
+#[cfg(test)]
+mod tests_more {
     use super::*;
 
     fn at(s: u64) -> Duration {

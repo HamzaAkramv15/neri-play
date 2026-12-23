@@ -11,6 +11,7 @@ mod extras;
 mod i18n;
 mod mpris;
 mod mpv;
+mod queue;
 mod play;
 
 pub use neri_px::{font, gfx, icons, look, paths, theme, ui};
@@ -29,7 +30,7 @@ fn main() {
             return;
         }
         Some("-h") | Some("--help") => {
-            println!("neri-play [FILE|DIR|URL…] | install | uninstall | deps | shot [-o DIR] [--lang en]\n\nkeys: space pause · ←/→ 5 s (shift 1 s, ctrl 30 s) · ↑/↓ volume · f fullscreen · m mute\n      n/p next/previous · [ ] speed · t sleep timer · b A-B loop · h chapters · z/Z subtitle delay · a audio · s subtitles · l repeat · x pixel scaling\n      c save frame · , . frame step · 1…9 jump to 10…90 % · i details · q quit");
+            println!("neri-play [FILE|DIR|URL…] | install | uninstall | deps | shot [-o DIR] [--lang en]\n\nkeys: space pause · ←/→ 5 s (shift 1 s, ctrl 30 s) · ↑/↓ volume · f fullscreen · m mute\n      n/p next/previous · [ ] speed · t sleep timer · b A-B loop · h chapters · u queue · g equalizer · z/Z subtitle delay · a audio · s subtitles · l repeat · x pixel scaling\n      c save frame · , . frame step · 1…9 jump to 10…90 % · i details · q quit");
             return;
         }
         Some("shot") => std::process::exit(shot(&args[1..])),
@@ -44,7 +45,17 @@ fn main() {
     let urls: Vec<PathBuf> = items.iter().filter(|a| a.contains("://") && !a.starts_with("file://")).map(PathBuf::from).collect();
     let paths: Vec<PathBuf> = items.iter().filter(|a| !a.contains("://") || a.starts_with("file://")).map(|a| icons::uri_path(a).unwrap_or_else(|| PathBuf::from(a))).map(|p| if p.is_relative() { std::env::current_dir().unwrap_or_default().join(p) } else { p }).collect();
     // один файл — вся его папка по порядку; папка — её видео и музыка; несколько — как дали
-    let (list, idx) = if !urls.is_empty() {
+    // a playlist file (.m3u): its entries are the queue
+    let playlist = if paths.len() == 1 && urls.is_empty() && queue::is_playlist(&paths[0]) { Some(queue::load(&paths[0])) } else { None };
+    let (list, idx) = if let Some(pl) = playlist {
+        match pl {
+            Ok(l) => (l, 0),
+            Err(e) => {
+                eprintln!("neri-play: {e}");
+                (vec![], 0)
+            }
+        }
+    } else if !urls.is_empty() {
         let mut l = urls;
         l.extend(paths);
         (l, 0)
@@ -94,7 +105,7 @@ fn shot(args: &[String]) -> i32 {
     let mut ic = icons::Icons::new("");
     let mut bad = 0;
     let t = look.theme;
-    for target in ["video", "paused", "info", "music", "error", "chapters"] {
+    for target in ["video", "paused", "info", "music", "error", "chapters", "queue", "sound"] {
         let list = vec![PathBuf::from("/home/me/Videos/Pixel Days — 02.mkv"), PathBuf::from("/home/me/Videos/Pixel Days — 03.mkv")];
         let mut p = play::P::new(look.clone(), list, 0);
         p.born = std::time::Instant::now() - std::time::Duration::from_secs(5);
@@ -125,6 +136,16 @@ fn shot(args: &[String]) -> i32 {
                 p.vcodec.clear();
             }
             "error" => p.err = Some("unrecognized file format".into()),
+            "queue" => {
+                p.list = ["Night Drive.flac", "Slow Tide.flac", "Glass Rooms.mp3", "https://radio.example/stream", "Last Train Home.ogg"].iter().map(|n| PathBuf::from(format!("/home/me/Music/{n}"))).collect();
+                p.list[3] = PathBuf::from("https://radio.example/stream");
+                p.idx = 1;
+                p.queue_panel = true;
+            }
+            "sound" => {
+                p.eq = extras::Eq::Bass;
+                p.sound_panel = true;
+            }
             "chapters" => {
                 p.chapters = [(0.0, "Opening"), (95.0, ""), (310.0, "The long way round"), (612.0, "Interview"), (980.0, "Credits")].iter().map(|(t, s)| extras::Chapter { t: *t, title: s.to_string() }).collect();
                 p.chap_panel = true;
