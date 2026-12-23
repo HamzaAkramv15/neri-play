@@ -99,6 +99,8 @@ pub struct Snap {
     pub can_next: bool,
     pub can_prev: bool,
     pub rate: f64,
+    /// a picture file beside the track (folder.jpg…), as a file:// link
+    pub art_url: String,
     pub loop_mode: LoopMode,
 }
 
@@ -134,6 +136,9 @@ impl Snap {
         }
         if !self.url.is_empty() {
             put("xesam:url", Value::from(self.url.clone()));
+        }
+        if !self.art_url.is_empty() {
+            put("mpris:artUrl", Value::from(self.art_url.clone()));
         }
         m
     }
@@ -422,9 +427,11 @@ mod tests {
             assert!(m.contains_key(k), "{k}");
         }
         assert_eq!(i64::try_from(m["mpris:length"].try_clone().unwrap()).unwrap(), 2_500_000, "length is in microseconds");
+        let with_art = Snap { has_file: true, art_url: url_of("/m/My Album/cover.jpg"), ..Default::default() };
+        assert_eq!(String::try_from(with_art.metadata()["mpris:artUrl"].try_clone().unwrap()).unwrap(), "file:///m/My%20Album/cover.jpg");
         let bare = Snap { has_file: true, ..Default::default() };
         let m = bare.metadata();
-        assert!(m.contains_key("mpris:trackid") && !m.contains_key("xesam:title") && !m.contains_key("mpris:length"));
+        assert!(m.contains_key("mpris:trackid") && !m.contains_key("xesam:title") && !m.contains_key("mpris:length") && !m.contains_key("mpris:artUrl"));
     }
 
     #[test]

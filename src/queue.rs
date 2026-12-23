@@ -120,6 +120,18 @@ pub fn pick(save: bool, dir: &Path) -> Option<PathBuf> {
     String::from_utf8_lossy(&out.stdout).lines().next().map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
 }
 
+/// ask for a folder (for the music library)
+pub fn pick_dir(dir: &Path) -> Option<PathBuf> {
+    let out = if neri_px::paths::find_exe("neri-files").is_some() {
+        std::process::Command::new("neri-files").args(["--pick", "dir", "--folder"]).arg(dir).output()
+    } else {
+        std::process::Command::new("zenity").args(["--file-selection", "--directory"]).arg(format!("--filename={}/", dir.display())).output()
+    }
+    .ok()
+    .filter(|o| o.status.success())?;
+    String::from_utf8_lossy(&out.stdout).lines().next().map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
 /// the folder a playlist dialog starts in: Music, else the home folder
 pub fn start_dir() -> PathBuf {
     let m = neri_px::paths::home().join("Music");

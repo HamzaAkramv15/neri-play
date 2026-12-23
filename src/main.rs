@@ -10,6 +10,7 @@ mod app;
 mod extras;
 mod i18n;
 mod mpris;
+mod library;
 mod mpv;
 mod queue;
 mod play;
@@ -105,7 +106,7 @@ fn shot(args: &[String]) -> i32 {
     let mut ic = icons::Icons::new("");
     let mut bad = 0;
     let t = look.theme;
-    for target in ["video", "paused", "info", "music", "error", "chapters", "queue", "sound"] {
+    for target in ["video", "paused", "info", "music", "error", "chapters", "queue", "sound", "library"] {
         let list = vec![PathBuf::from("/home/me/Videos/Pixel Days — 02.mkv"), PathBuf::from("/home/me/Videos/Pixel Days — 03.mkv")];
         let mut p = play::P::new(look.clone(), list, 0);
         p.born = std::time::Instant::now() - std::time::Duration::from_secs(5);
@@ -141,6 +142,19 @@ fn shot(args: &[String]) -> i32 {
                 p.list[3] = PathBuf::from("https://radio.example/stream");
                 p.idx = 1;
                 p.queue_panel = true;
+            }
+            "library" => {
+                let t = |a: &str, al: &str, n: u32| library::Track { path: PathBuf::from(format!("/home/me/Music/{a}/{al}/{n}.flac")), title: n.to_string(), artist: a.into(), album: al.into(), track: n, disc: 1, ..Default::default() };
+                let mut v = vec![];
+                for (a, al, c) in [("Aurora Vale", "Glass Rooms", 9), ("Aurora Vale", "Slow Tide", 11), ("Night Drive", "Neon Roads", 8), ("Night Drive", "After Hours", 7), ("Paper Moons", "Small Hours", 10), ("", "Mixtape", 6)] {
+                    for n in 1..=c {
+                        v.push(t(a, al, n));
+                    }
+                }
+                p.lib = library::Library::build(v);
+                p.lib_scanned = true;
+                p.prefs.library = vec![PathBuf::from("/home/me/Music")];
+                p.lib_panel = true;
             }
             "sound" => {
                 p.eq = extras::Eq::Bass;

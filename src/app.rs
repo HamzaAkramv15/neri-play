@@ -109,6 +109,8 @@ fn pictures() -> std::path::PathBuf {
 enum Qio {
     Saved(Result<std::path::PathBuf, String>),
     Opened(Result<Vec<std::path::PathBuf>, String>),
+    Scanned(crate::library::Library, usize),
+    Folder(std::path::PathBuf),
 }
 
 pub fn run(mut p: P) -> i32 {
@@ -155,6 +157,8 @@ pub fn run(mut p: P) -> i32 {
                     Qio::Saved(Ok(path)) => app.p.toast(crate::tf!("список сохранён: {}", "playlist saved: {}", "lista salva: {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
                     Qio::Saved(Err(e)) => app.p.toast(crate::tf!("список не сохранился: {}", "the playlist was not saved: {}", "a lista não foi salva: {}", e)),
                     Qio::Opened(Ok(list)) => app.p.queue_replace(list),
+                    Qio::Scanned(lib, skipped) => app.p.lib_done(lib, skipped),
+                    Qio::Folder(d) => app.p.lib_add_folder(d),
                     Qio::Opened(Err(e)) => app.p.toast(crate::tf!("список не открылся: {}", "the playlist did not open: {}", "a lista não abriu: {}", e)),
                 }
                 app.effects();
@@ -377,6 +381,7 @@ impl App {
     /// tell the bus what plays now (the bus thread only reads this snapshot)
     fn mpris_sync(&mut self) {
         let Some(m) = self.mpris.as_mut() else { return };
+        let art_url = self.p.cover().map(|c| crate::mpris::url_of(&c.to_string_lossy())).unwrap_or_default();
         let p = &self.p;
         let has_file = p.loaded && p.err.is_none();
         let snap = crate::mpris::Snap {
@@ -390,6 +395,7 @@ impl App {
             can_next: p.list.len() > 1 && p.idx + 1 < p.list.len(),
             can_prev: p.list.len() > 1 && p.idx > 0,
             rate: p.speed,
+            art_url,
             loop_mode: crate::mpris::LoopMode::from_flags(p.looping, p.loop_pl),
         };
         m.publish(snap, p.pos);
@@ -520,6 +526,21 @@ impl App {
                     std::thread::spawn(move || {
                         if let Some(path) = crate::queue::pick(true, &crate::queue::start_dir()) {
                             let _ = tx.send(Qio::Saved(crate::queue::save(&path, &list).map(|_| path)));
+                        }
+                    });
+                }
+                Fx::LibScan(dirs) => {
+                    let tx = self.qio.clone();
+                    std::thread::spawn(move || {
+                        let (tracks, skipped) = crate::library::scan(&dirs);
+                        let _ = tx.send(Qio::Scanned(crate::library::Library::build(tracks), skipped));
+                    });
+                }
+                Fx::LibAdd => {
+                    let tx = self.qio.clone();
+                    std::thread::spawn(move || {
+                        if let Some(d) = crate::queue::pick_dir(&crate::queue::start_dir()) {
+                            let _ = tx.send(Qio::Folder(d));
                         }
                     });
                 }
@@ -693,6 +714,7 @@ impl App {
                 35 => p.btn("chapters"),   // h
                 22 => p.btn("queue"),      // u
                 34 => p.btn("sound"),      // g
+                24 => p.btn("library"),    // o
                 44 if c => p.sub_delay_step(0.0), // ctrl+z
                 44 if s => p.sub_delay_step(0.1), // shift+z
                 44 => p.sub_delay_step(-0.1),     // z
@@ -743,7 +765,7 @@ impl App {
                     self.p.active_at = Instant::now();
                 }
                 let z = self.zone_at(x, y);
-                self.p.over_ui = matches!(z.as_ref().map(|z| &z.act), Some(Act::Btn(_) | Act::Chap(_) | Act::Q(..) | Act::Eq(_) | Act::Block | Act::Seek | Act::Vol));
+                self.p.over_ui = matches!(z.as_ref().map(|z| &z.act), Some(Act::Btn(_) | Act::Chap(_) | Act::Q(..) | Act::Eq(_) | Act::Lib(..) | Act::Block | Act::Seek | Act::Vol));
                 match self.drag {
                     Some(Drag::Seek(x0, x1)) => {
                         let k = Self::frac_in(x, x0, x1);
@@ -758,7 +780,7 @@ impl App {
                     }
                     None => {
                         let shape = match z.map(|z| z.act) {
-                            Some(Act::Btn(_) | Act::Chap(_) | Act::Q(..) | Act::Eq(_) | Act::Seek | Act::Vol) => Shape::Pointer,
+                            Some(Act::Btn(_) | Act::Chap(_) | Act::Q(..) | Act::Eq(_) | Act::Lib(..) | Act::Seek | Act::Vol) => Shape::Pointer,
                             _ => Shape::Default,
                         };
                         if moved || !self.cursor_hidden {
@@ -824,6 +846,8 @@ impl App {
                                 Act::Q(i, "up") => self.p.queue_move(i, -1),
                                 Act::Q(i, "down") => self.p.queue_move(i, 1),
                                 Act::Q(i, "del") => self.p.queue_remove(i),
+                                Act::Lib(i, k @ ("album" | "artist")) => self.p.lib_play(k, i),
+                                Act::Lib(i, "remove") => self.p.lib_remove_folder(i),
                                 Act::Eq(i) => {
                                     if let Some(e) = crate::extras::Eq::ALL.get(i) {
                                         self.p.set_eq(*e);
@@ -844,6 +868,15 @@ impl App {
                 };
                 let (dv, dh) = (step(&vertical, &mut self.wheel_v), step(&horizontal, &mut self.wheel_h));
                 self.p.active_at = Instant::now();
+                if self.p.lib_panel && dv.abs() >= 0.5 {
+                    // the library list scrolls with the wheel
+                    let total = crate::play::lib_len(&self.p);
+                    let max = total.saturating_sub(crate::play::lib_rows(self.p.h));
+                    self.p.lib_scroll = if dv > 0.0 { (self.p.lib_scroll + 3).min(max) } else { self.p.lib_scroll.saturating_sub(3) };
+                    self.dirty = true;
+                    self.effects();
+                    return;
+                }
                 let over_seek = matches!(self.zone_at(x, y).map(|z| z.act), Some(Act::Seek));
                 if dh.abs() >= 0.5 || over_seek && dv.abs() >= 0.5 {
                     // вбок или над шкалой — перемотка

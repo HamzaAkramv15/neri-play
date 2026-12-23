@@ -22,6 +22,8 @@ pub enum Act {
     Q(usize, &'static str),
     /// a sound preset of the sound panel
     Eq(usize),
+    /// a row of the music library: what it is ("album", "artist", "folder", "remove") and which
+    Lib(usize, &'static str),
 }
 
 impl neri_px::ui::Action for Act {
@@ -40,6 +42,10 @@ pub enum Fx {
     /// ask for a playlist file and save the queue there / read one
     QueueSave,
     QueueOpen,
+    /// scan these folders for music
+    LibScan(Vec<PathBuf>),
+    /// ask for a music folder
+    LibAdd,
 }
 
 /// что открывается: видео и музыка
@@ -89,6 +95,15 @@ pub struct P {
     pub chap_panel: bool,
     pub sub_delay: f64,
     pub queue_panel: bool,
+    pub lib_panel: bool,
+    pub cover_cache: Option<(PathBuf, Option<PathBuf>)>,
+    pub lib: crate::library::Library,
+    /// 0 albums, 1 artists, 2 folders
+    pub lib_tab: u8,
+    pub lib_scroll: usize,
+    pub lib_scanned: bool,
+    pub lib_scanning: bool,
+    pub lib_skipped: usize,
     pub sound_panel: bool,
     pub eq: Eq,
     pub prefs: Prefs,
@@ -153,6 +168,14 @@ impl P {
             chap_panel: false,
             sub_delay: 0.0,
             queue_panel: false,
+            lib_panel: false,
+            cover_cache: None,
+            lib: Default::default(),
+            lib_tab: 0,
+            lib_scroll: 0,
+            lib_scanned: false,
+            lib_scanning: false,
+            lib_skipped: 0,
             sound_panel: false,
             eq: Eq::Flat,
             prefs: Prefs::default(),
@@ -363,21 +386,97 @@ impl P {
         let was = match which {
             "chapters" => self.chap_panel,
             "queue" => self.queue_panel,
+            "library" => self.lib_panel,
             _ => self.sound_panel,
         };
         self.close_panels();
         match which {
             "chapters" => self.chap_panel = !was,
             "queue" => self.queue_panel = !was,
+            "library" => {
+                self.lib_panel = !was;
+                // the first time it opens, the folders are read
+                if self.lib_panel && !self.lib_scanned && !self.lib_scanning && !self.prefs.library.is_empty() {
+                    self.lib_scan();
+                }
+            }
             _ => self.sound_panel = !was,
         }
     }
 
+    pub fn lib_scan(&mut self) {
+        self.lib_scanning = true;
+        self.fx.push(Fx::LibScan(self.prefs.library.clone()));
+    }
+
+    /// the scan finished
+    pub fn lib_done(&mut self, lib: crate::library::Library, skipped: usize) {
+        self.lib = lib;
+        self.lib_scanning = false;
+        self.lib_scanned = true;
+        self.lib_skipped = skipped;
+        self.lib_scroll = 0;
+    }
+
+    fn save_prefs(&mut self) {
+        if let Some(path) = self.prefs_path.clone() {
+            let saved = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| neri_px::paths::write_atomic(&path, &self.prefs.render()));
+            if let Err(e) = saved {
+                let e = format!("{}: {e}", path.display());
+                eprintln!("neri-play: preferences not saved: {e}");
+                self.toast(crate::tf!("настройка не сохранилась: {}", "the setting was not saved: {}", "a configuração não foi salva: {}", e));
+            }
+        }
+    }
+
+    /// a folder was chosen: it joins the library (once) and the library is read again
+    pub fn lib_add_folder(&mut self, dir: PathBuf) {
+        if !dir.is_absolute() || self.prefs.library.contains(&dir) {
+            return;
+        }
+        self.prefs.library.push(dir);
+        self.save_prefs();
+        self.lib_scan();
+    }
+
+    pub fn lib_remove_folder(&mut self, i: usize) {
+        if i < self.prefs.library.len() {
+            self.prefs.library.remove(i);
+            self.save_prefs();
+            self.lib_scan();
+        }
+    }
+
+    /// click on a row of the library: an album or an artist replaces the queue and plays
+    pub fn lib_play(&mut self, kind: &str, i: usize) {
+        let files = if kind == "album" { self.lib.album_files(i) } else { self.lib.artist_files(i) };
+        if files.is_empty() {
+            return;
+        }
+        self.toast(crate::tf!("в очереди {} треков", "{} tracks queued", "{} faixas na fila", files.len()));
+        self.queue_replace(files);
+        self.lib_panel = false;
+    }
+
+    /// the cover beside the playing file (for MPRIS)
+    pub fn cover(&mut self) -> Option<PathBuf> {
+        let f = self.path()?.clone();
+        if let Some((k, c)) = &self.cover_cache {
+            if *k == f {
+                return c.clone();
+            }
+        }
+        let c = if f.to_string_lossy().contains("://") { None } else { f.parent().and_then(crate::library::cover_in) };
+        self.cover_cache = Some((f, c.clone()));
+        c
+    }
+
     pub fn panel_open(&self) -> bool {
-        self.chap_panel || self.queue_panel || self.sound_panel
+        self.chap_panel || self.queue_panel || self.sound_panel || self.lib_panel
     }
 
     pub fn close_panels(&mut self) {
+        self.lib_panel = false;
         self.chap_panel = false;
         self.queue_panel = false;
         self.sound_panel = false;
@@ -512,6 +611,11 @@ impl P {
             "sound" => self.open_panel("sound"),
             "qsave" => self.fx.push(Fx::QueueSave),
             "qopen" => self.fx.push(Fx::QueueOpen),
+            "library" => self.open_panel("library"),
+            "libalbums" => self.lib_tab = 0,
+            "libartists" => self.lib_tab = 1,
+            "libfolders" => self.lib_tab = 2,
+            "libadd" => self.fx.push(Fx::LibAdd),
             "gapless" => self.toggle_gapless(),
             "chprev" => self.chapter_step(-1),
             "chnext" => self.chapter_step(1),
@@ -690,6 +794,10 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
         sound(ui, p, w);
         drew = true;
     }
+    if p.lib_panel {
+        library(ui, p, w, h);
+        drew = true;
+    }
     if let Some((s, born)) = &p.toast {
         if born.elapsed().as_millis() < 2600 {
             drew = true;
@@ -856,6 +964,7 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
     if p.list.len() > 1 {
         extra.push((crate::tf!("очередь {}", "queue {}", "fila {}", p.list.len()), "queue", p.queue_panel, true));
     }
+    extra.push((crate::i18n::tr("библиотека").to_string(), "library", p.lib_panel, true));
     extra.push((crate::i18n::tr("эквалайзер").to_string(), "sound", p.sound_panel || p.eq != Eq::Flat, p.loaded));
     for (label, a, sel, on) in extra {
         let bw = ui.f.width(PX, &label) + 16;
@@ -922,6 +1031,7 @@ fn tip(a: &str) -> &'static str {
         "chapters" => "главы · h",
         "queue" => "очередь · u",
         "sound" => "эквалайзер · g",
+        "library" => "библиотека · o",
         _ => "",
     }
 }
@@ -1042,6 +1152,107 @@ fn sound(ui: &mut Ui, p: &P, w: i32) {
     let label = if p.prefs.gapless { crate::i18n::tr("без пауз между треками: да") } else { crate::i18n::tr("без пауз между треками: нет") };
     let gw = (ui.w(PX, &label) + 24).min(r.w - 20);
     ui.button(R::new(r.x + 10, r.bottom() - 36, gw, 28), &label, "", Tone::Ghost, p.prefs.gapless, true, Act::Btn("gapless"));
+}
+
+/// rows the library list shows at this height
+pub fn lib_rows(h: i32) -> usize {
+    (((h - 46 - 100 - 120) / 26).max(3)) as usize
+}
+
+/// how many rows the open tab has
+pub fn lib_len(p: &P) -> usize {
+    match p.lib_tab {
+        0 => p.lib.albums.len(),
+        1 => p.lib.artists.len(),
+        _ => p.prefs.library.len(),
+    }
+}
+
+/// the music library: tabs albums / artists / folders, a scrolling list, a click plays
+fn library(ui: &mut Ui, p: &P, w: i32, h: i32) {
+    let t = ui.t;
+    let row = 26;
+    let fit = lib_rows(h);
+    let pw = (w * 3 / 5).clamp(320, 520).min(w - 24);
+    let r = R::new(12, 46, pw, 96 + fit as i32 * row);
+    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    ui.zone(r, Act::Block, Cur::Default);
+    // tabs
+    let mut x = r.x + 10;
+    for (i, (label, a)) in [("альбомы", "libalbums"), ("исполнители", "libartists"), ("папки", "libfolders")].iter().enumerate() {
+        let l = crate::i18n::tr(label);
+        let bw = ui.w(PX, l) + 22;
+        ui.button(R::new(x, r.y + 8, bw, 28), l, "", Tone::Ghost, p.lib_tab as usize == i, true, Act::Btn(a));
+        x += bw + 4;
+    }
+    let total = lib_len(p);
+    let first = p.lib_scroll.min(total.saturating_sub(fit));
+    let top = r.y + 46;
+    let bs = 22;
+    let empty_msg = if p.prefs.library.is_empty() {
+        Some(crate::i18n::tr("добавь папку с музыкой на вкладке «папки»").to_string())
+    } else if p.lib_scanning {
+        Some(crate::i18n::tr("ищу музыку…").to_string())
+    } else if total == 0 && p.lib_tab < 2 {
+        Some(crate::i18n::tr("музыки в этих папках не нашлось").to_string())
+    } else {
+        None
+    };
+    if let (Some(m), true) = (&empty_msg, p.lib_tab < 2) {
+        for (k, line) in ui.f.wrap(PX, m, r.w - 28, 3).iter().enumerate() {
+            ui.cv.text_in(ui.f, PX, R::new(r.x + 14, top + 4 + 22 * k as i32, r.w - 28, 22), line, t.text_faint);
+        }
+    } else {
+        let playing = p.path();
+        for (n, i) in (first..(first + fit).min(total)).enumerate() {
+            let y = top + n as i32 * row;
+            let line = R::new(r.x + 6, y, r.w - 12, row - 2);
+            let (label, act, cur) = match p.lib_tab {
+                0 => {
+                    let a = &p.lib.albums[i];
+                    let who = if a.artist.is_empty() { crate::i18n::tr("неизвестный исполнитель").to_string() } else { a.artist.clone() };
+                    let name = if a.name.is_empty() { crate::i18n::tr("без альбома").to_string() } else { a.name.clone() };
+                    (format!("{who} — {name} ({})", a.tracks.len()), Act::Lib(i, "album"), a.tracks.iter().any(|t| Some(&p.lib.tracks[*t].path) == playing))
+                }
+                1 => {
+                    let a = &p.lib.artists[i];
+                    let who = if a.name.is_empty() { crate::i18n::tr("неизвестный исполнитель").to_string() } else { a.name.clone() };
+                    (crate::tf!("{} ({} альб.)", "{} ({} albums)", "{} ({} álbuns)", who, a.albums.len()), Act::Lib(i, "artist"), false)
+                }
+                _ => (p.prefs.library[i].to_string_lossy().into_owned(), Act::Lib(i, "folder"), false),
+            };
+            if cur {
+                ui.cv.fill(line, t.surface_hi);
+                ui.cv.fill(R::new(line.x, line.y, 3, line.h), t.red);
+            }
+            let name = R::new(line.x, y, if p.lib_tab == 2 { line.w - bs - 6 } else { line.w }, row - 2);
+            ui.zone(name, act, Cur::Pointer);
+            if !cur && p.ptr.is_some_and(|(mx, my)| name.contains(mx, my)) {
+                ui.cv.fill(line, t.surface);
+            }
+            ui.cv.text_in(ui.f, PX, R::new(name.x + 10, y, name.w - 14, row - 2), &label, if cur { t.text } else { t.text_dim });
+            if p.lib_tab == 2 {
+                ui.button(R::new(line.right() - bs - 2, y, bs, row - 2), "", "close", Tone::Ghost, false, true, Act::Lib(i, "remove"));
+            }
+        }
+        if total > fit {
+            // a thin scroll bar at the right edge
+            let tr = R::new(r.right() - 5, top, 3, fit as i32 * row);
+            ui.cv.fill(tr, t.surface);
+            let kh = (tr.h * fit as i32 / total as i32).max(10);
+            let ky = tr.y + (tr.h - kh) * first as i32 / (total - fit).max(1) as i32;
+            ui.cv.fill(R::new(tr.x, ky, 3, kh), t.text_faint);
+        }
+    }
+    if p.lib_tab == 2 {
+        let by = r.bottom() - 38;
+        let l = crate::i18n::tr("добавить папку");
+        let bw = ui.w(PX, l) + 36;
+        ui.button(R::new(r.x + 10, by, bw, 28), l, "plus", Tone::Ghost, false, true, Act::Btn("libadd"));
+    } else if p.lib_skipped > 0 {
+        let s = crate::tf!("не прочитано папок: {}", "folders that could not be read: {}", "pastas ilegíveis: {}", p.lib_skipped);
+        ui.cv.text_in(ui.f, PX, R::new(r.x + 14, r.bottom() - 30, r.w - 28, 22), &s, t.warn);
+    }
 }
 
 fn info(ui: &mut Ui, p: &P, w: i32) {
@@ -1370,6 +1581,76 @@ mod feature_tests {
         q.toggle_gapless();
         assert_eq!(sets(&q, "gapless-audio"), ["no"], "it still applies for this run");
         assert!(q.toast.as_ref().is_some_and(|t| t.0.contains("prefs")), "{:?}", q.toast);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn music_folders_are_remembered_once_scanned_again_and_removed() {
+        let d = std::env::temp_dir().join(format!("neri-play-libprefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let f = d.join("prefs");
+        let mut p = player(&["/m/a.mp3"]);
+        p.prefs_path = Some(f.clone());
+        p.lib_add_folder(PathBuf::from("/music/one"));
+        p.lib_add_folder(PathBuf::from("/music/one"));
+        p.lib_add_folder(PathBuf::from("relative/dir"));
+        p.lib_add_folder(PathBuf::from("/music/two"));
+        assert_eq!(p.prefs.library, [PathBuf::from("/music/one"), PathBuf::from("/music/two")], "twice is once, a relative path is no folder");
+        assert_eq!(Prefs::parse(&std::fs::read_to_string(&f).unwrap()).library, p.prefs.library, "kept on disk");
+        assert!(p.fx.iter().any(|x| matches!(x, Fx::LibScan(v) if v.len() == 2)), "adding scans the folders");
+        p.lib_remove_folder(0);
+        assert_eq!(Prefs::parse(&std::fs::read_to_string(&f).unwrap()).library, [PathBuf::from("/music/two")]);
+        p.lib_remove_folder(9);
+        assert_eq!(p.prefs.library.len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_library_opens_empty_without_folders_and_scans_once_with_them() {
+        let mut p = player(&["/m/a.mp3"]);
+        p.open_panel("library");
+        assert!(p.lib_panel && p.fx.is_empty(), "no folders: nothing to scan");
+        p.open_panel("library");
+        p.prefs.library = vec![PathBuf::from("/music")];
+        p.open_panel("library");
+        assert_eq!(p.fx.iter().filter(|x| matches!(x, Fx::LibScan(_))).count(), 1);
+        assert!(p.lib_scanning);
+        p.open_panel("library");
+        p.open_panel("library");
+        assert_eq!(p.fx.iter().filter(|x| matches!(x, Fx::LibScan(_))).count(), 1, "still scanning: not twice");
+        p.lib_done(Default::default(), 2);
+        assert!(!p.lib_scanning && p.lib_scanned && p.lib_skipped == 2);
+    }
+
+    #[test]
+    fn a_click_on_an_album_or_artist_replaces_the_queue_with_its_files() {
+        use crate::library::{Library, Track};
+        let t = |a: &str, al: &str, n: u32| Track { path: PathBuf::from(format!("/m/{a}/{al}/{n}.mp3")), title: n.to_string(), artist: a.into(), album: al.into(), track: n, disc: 1, ..Default::default() };
+        let mut p = player(&["/old.mp3"]);
+        p.lib_done(Library::build(vec![t("B", "X", 2), t("B", "X", 1), t("B", "Y", 1)]), 0);
+        p.lib_panel = true;
+        p.lib_play("album", 0);
+        assert_eq!(p.list, [PathBuf::from("/m/B/X/1.mp3"), PathBuf::from("/m/B/X/2.mp3")]);
+        assert!(!p.lib_panel);
+        p.lib_play("artist", 0);
+        assert_eq!(p.list.len(), 3, "all the artist's albums");
+        let before = p.list.clone();
+        p.lib_play("album", 99);
+        assert_eq!(p.list, before, "a row that is not there changes nothing");
+    }
+
+    #[test]
+    fn the_cover_beside_the_track_is_found_and_remembered() {
+        let d = std::env::temp_dir().join(format!("neri-play-cover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("cover.jpg"), b"x").unwrap();
+        let mut p = player(&[d.join("a.mp3").to_str().unwrap()]);
+        assert_eq!(p.cover(), Some(d.join("cover.jpg")));
+        std::fs::remove_file(d.join("cover.jpg")).unwrap();
+        assert_eq!(p.cover(), Some(d.join("cover.jpg")), "asked again for the same file, it is not looked up again");
+        let mut link = player(&["https://x.org/a.mp3"]);
+        assert_eq!(link.cover(), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

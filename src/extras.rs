@@ -256,11 +256,13 @@ impl Eq {
 pub struct Prefs {
     /// no gap between tracks (mpv `gapless-audio=yes`, which also joins tracks of different formats)
     pub gapless: bool,
+    /// the music library folders (local ones)
+    pub library: Vec<PathBuf>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { gapless: true }
+        Prefs { gapless: true, library: vec![] }
     }
 }
 
@@ -269,8 +271,10 @@ impl Prefs {
         let mut p = Prefs::default();
         for l in text.lines() {
             if let Some((k, v)) = l.split_once('=') {
-                if k.trim() == "gapless" {
-                    p.gapless = !matches!(v.trim(), "no" | "false" | "0");
+                match k.trim() {
+                    "gapless" => p.gapless = !matches!(v.trim(), "no" | "false" | "0"),
+                    "library" if v.trim().starts_with('/') && !p.library.iter().any(|d| d.as_os_str() == v.trim()) => p.library.push(PathBuf::from(v.trim())),
+                    _ => {}
                 }
             }
         }
@@ -278,7 +282,11 @@ impl Prefs {
     }
 
     pub fn render(&self) -> String {
-        format!("gapless={}\n", if self.gapless { "yes" } else { "no" })
+        let mut s = format!("gapless={}\n", if self.gapless { "yes" } else { "no" });
+        for d in &self.library {
+            s.push_str(&format!("library={}\n", d.to_string_lossy()));
+        }
+        s
     }
 
     /// the value of mpv's `gapless-audio` option
@@ -311,13 +319,15 @@ mod tests {
     fn the_preferences_file_round_trips_and_a_bad_one_means_the_defaults() {
         use super::Prefs;
         assert!(Prefs::default().gapless);
-        for p in [Prefs { gapless: true }, Prefs { gapless: false }] {
+        for p in [Prefs { gapless: true, library: vec![] }, Prefs { gapless: false, library: vec!["/m/My Music".into(), "/mnt/disk/music".into()] }] {
             assert_eq!(Prefs::parse(&p.render()), p);
         }
+        let dup = Prefs::parse("library=/a\nlibrary=/a\nlibrary=relative\nlibrary=\nlibrary=/b\n");
+        assert_eq!(dup.library, [std::path::PathBuf::from("/a"), std::path::PathBuf::from("/b")], "twice is once, and only absolute folders count");
         assert_eq!(Prefs::parse(""), Prefs::default());
         assert_eq!(Prefs::parse("junk\n=\ngapless\n"), Prefs::default());
         assert!(!Prefs::parse("gapless = no").gapless);
-        assert_eq!(Prefs { gapless: false }.mpv_gapless(), "no");
+        assert_eq!(Prefs { gapless: false, ..Default::default() }.mpv_gapless(), "no");
         assert_eq!(Prefs::default().mpv_gapless(), "yes");
     }
 }
