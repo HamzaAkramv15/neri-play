@@ -6,6 +6,7 @@ use crate::font::PX;
 use crate::gfx::{BoxStyle, R};
 use crate::ui::{Cur, Tone};
 use std::path::{Path, PathBuf};
+use crate::extras::{self, AbLoop, Chapter, Sleep, Speeds};
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +16,8 @@ pub enum Act {
     Seek,
     Vol,
     Btn(&'static str),
+    /// a row of the chapter list
+    Chap(usize),
 }
 
 impl neri_px::ui::Action for Act {
@@ -67,6 +70,17 @@ pub struct P {
     pub mute: bool,
     pub speed: f64,
     pub looping: bool,
+    /// repeat the whole playlist (mpv loop-playlist)
+    pub loop_pl: bool,
+    pub sleep: Sleep,
+    pub ab: AbLoop,
+    pub speeds: Speeds,
+    pub speeds_path: Option<PathBuf>,
+    /// the folder whose remembered speed was applied last
+    pub speed_dir: Option<PathBuf>,
+    pub chapters: Vec<Chapter>,
+    pub chap_panel: bool,
+    pub sub_delay: f64,
     pub pixel: bool,
     /// у файла есть картинка (видео или обложка)
     pub video: bool,
@@ -117,6 +131,15 @@ impl P {
             mute: false,
             speed: 1.0,
             looping: false,
+            loop_pl: false,
+            sleep: Sleep::default(),
+            ab: AbLoop::Off,
+            speeds: Speeds::default(),
+            speeds_path: None,
+            speed_dir: None,
+            chapters: vec![],
+            chap_panel: false,
+            sub_delay: 0.0,
             pixel: false,
             video: false,
             loaded: false,
@@ -221,9 +244,108 @@ impl P {
     fn set_speed(&mut self, d: i32) {
         let i = SPEEDS.iter().position(|s| (*s - self.speed).abs() < 0.01).unwrap_or(3) as i32;
         let n = if d == 0 { 3 } else { (i + d).clamp(0, SPEEDS.len() as i32 - 1) };
-        let s = SPEEDS[n as usize];
+        self.set_speed_to(SPEEDS[n as usize]);
+    }
+
+    /// a speed the user chose (a key, a button or a controller over MPRIS): applied, shown and remembered for this folder
+    pub fn set_speed_to(&mut self, s: f64) {
+        let s = if s.is_finite() { s.clamp(extras::SPEED_MIN, extras::SPEED_MAX) } else { 1.0 };
+        self.speed = s;
         self.fx.push(Fx::Set("speed", format!("{s}")));
         self.toast(crate::tf!("скорость ×{}", "speed ×{}", "velocidade ×{}", s));
+        if let (Some(dir), Some(path)) = (self.speed_dir.clone(), self.speeds_path.clone()) {
+            self.speeds.set(&dir, s);
+            if let Err(e) = self.speeds.save(&path) {
+                eprintln!("neri-play: the speed of the folder was not saved: {e}");
+                self.toast(crate::tf!("скорость папки не сохранилась: {}", "the folder's speed was not saved: {}", "a velocidade da pasta não foi salva: {}", e));
+            }
+        }
+    }
+
+    /// a file is open: a new loop is not carried over, and a folder with its own speed plays at it
+    pub fn file_loaded(&mut self) {
+        self.ab = AbLoop::Off;
+        self.chap_panel = false;
+        let dir = self.path().and_then(|f| extras::speed_dir(f));
+        if dir.is_some() && dir != self.speed_dir {
+            let want = dir.as_ref().and_then(|d| self.speeds.get(d)).unwrap_or(1.0);
+            self.speed_dir = dir;
+            if (want - self.speed).abs() > 0.001 {
+                self.speed = want;
+                self.fx.push(Fx::Set("speed", format!("{want}")));
+                self.toast(crate::tf!("скорость ×{}", "speed ×{}", "velocidade ×{}", want));
+            }
+        }
+    }
+
+    pub fn sleep_press(&mut self) {
+        let m = self.sleep.press(Instant::now());
+        self.toast(if m == 0 { crate::i18n::tr("таймер сна выключен").to_string() } else { crate::tf!("остановлю через {} мин", "will stop in {} min", "vai parar em {} min", m) });
+    }
+
+    /// called about once a second: when the time is up, playback stops
+    pub fn sleep_tick(&mut self, now: Instant) {
+        if self.sleep.fire(now) {
+            if !self.paused {
+                self.fx.push(Fx::Set("pause", "yes".into()));
+            }
+            self.toast(crate::i18n::tr("таймер сна: остановлено"));
+            self.active_at = now;
+        }
+    }
+
+    pub fn ab_press(&mut self) {
+        match self.ab.press(self.pos) {
+            Some(n) => {
+                self.ab = n;
+                let (a, b) = n.mpv_values();
+                self.fx.push(Fx::Set("ab-loop-a", a));
+                self.fx.push(Fx::Set("ab-loop-b", b));
+                self.toast(match n {
+                    AbLoop::A(t) => crate::tf!("начало отрезка {}", "loop start {}", "início do trecho {}", neri_px::clock(t)),
+                    AbLoop::Both(a, b) => crate::tf!("повтор {} — {}", "repeating {} to {}", "repetindo {} a {}", neri_px::clock(a), neri_px::clock(b)),
+                    AbLoop::Off => crate::i18n::tr("повтор отрезка выключен").to_string(),
+                });
+            }
+            None => self.toast(crate::i18n::tr("конец отрезка должен быть позже начала")),
+        }
+    }
+
+    /// next (1) or previous (-1) chapter
+    pub fn chapter_step(&mut self, d: i32) {
+        if self.chapters.is_empty() {
+            self.toast(crate::i18n::tr("в файле нет глав"));
+            return;
+        }
+        let to = if d > 0 { extras::next_chapter(&self.chapters, self.pos) } else { extras::prev_chapter(&self.chapters, self.pos) };
+        if let Some(t) = to {
+            self.cmd(&["seek", &format!("{t:.3}"), "absolute+exact"]);
+            if let Some(i) = extras::chapter_at(&self.chapters, t) {
+                let name = self.chapter_name(i);
+                self.toast(name);
+            }
+        }
+    }
+
+    pub fn chapter_goto(&mut self, i: usize) {
+        if let Some(c) = self.chapters.get(i) {
+            let t = c.t;
+            self.cmd(&["seek", &format!("{t:.3}"), "absolute+exact"]);
+        }
+    }
+
+    pub fn chapter_name(&self, i: usize) -> String {
+        match self.chapters.get(i) {
+            Some(c) if !c.title.trim().is_empty() => c.title.clone(),
+            _ => crate::tf!("глава {}", "chapter {}", "capítulo {}", i + 1),
+        }
+    }
+
+    pub fn sub_delay_step(&mut self, d: f64) {
+        let n = if d == 0.0 { 0.0 } else { extras::step_delay(self.sub_delay, d) };
+        self.sub_delay = n;
+        self.fx.push(Fx::Set("sub-delay", format!("{n}")));
+        self.toast(crate::tf!("субтитры: сдвиг {} с", "subtitle delay {} s", "atraso das legendas {} s", extras::delay_text(n)));
     }
 
     pub fn btn(&mut self, a: &str) {
@@ -274,6 +396,17 @@ impl P {
                 }
             }
             "start" => self.seek_frac(0.0, true),
+            "sleep" => self.sleep_press(),
+            "ab" => self.ab_press(),
+            "chapters" => {
+                if self.chapters.is_empty() {
+                    self.toast(crate::i18n::tr("в файле нет глав"));
+                } else {
+                    self.chap_panel = !self.chap_panel;
+                }
+            }
+            "chprev" => self.chapter_step(-1),
+            "chnext" => self.chapter_step(1),
             _ => {}
         }
     }
@@ -295,6 +428,8 @@ impl P {
             "mute" => self.mute = flag(&v),
             "speed" => self.speed = num(&v),
             "loop-file" => self.looping = !matches!(s(&v).as_str(), "" | "no"),
+            "loop-playlist" => self.loop_pl = !matches!(s(&v).as_str(), "" | "no"),
+            "sub-delay" => self.sub_delay = num(&v),
             "media-title" => self.title = s(&v),
             "metadata/by-key/artist" => self.artist = s(&v),
             "vo-configured" => self.video = flag(&v),
@@ -435,6 +570,10 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
         info(ui, p, w);
         drew = true;
     }
+    if p.chap_panel && !p.chapters.is_empty() {
+        chapters(ui, p, w, h);
+        drew = true;
+    }
     if let Some((s, born)) = &p.toast {
         if born.elapsed().as_millis() < 2600 {
             drew = true;
@@ -504,6 +643,18 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
         x += 8;
     }
     if p.dur > 0.0 {
+        // chapters: a thin mark each; the loop: its two ends
+        for c in p.chapters.iter().filter(|c| c.t > 0.5 && c.t < p.dur) {
+            ui.cv.fill(R::new(track.x + (track.w as f64 * c.t / p.dur) as i32, sr.y, 1, sr.h), t.text_faint);
+        }
+        let ends: &[f64] = match p.ab {
+            AbLoop::Off => &[],
+            AbLoop::A(a) => &[a],
+            AbLoop::Both(a, b) => &[a, b],
+        };
+        for e in ends {
+            ui.cv.fill(R::new(track.x + (track.w as f64 * (e / p.dur).clamp(0.0, 1.0)) as i32 - 1, sr.y - 3, 3, sr.h + 6), t.warn);
+        }
         ui.cv.fill(R::new(track.x + px - 2, sr.y, 4, sr.h), t.ember);
     }
     ui.zone(sr.inset(-4), Act::Seek, Cur::Pointer);
@@ -562,6 +713,38 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
     } else {
         rx += sw;
     }
+    // таймер сна, повтор отрезка A-B, главы: надписями, они первыми уступают место узкому окну
+    let mut extra: Vec<(String, &'static str, bool, bool)> = vec![];
+    extra.push((
+        match p.sleep.remaining(Instant::now()) {
+            Some(d) => crate::tf!("сон {} мин", "sleep {} min", "sono {} min", extras::minutes_left(d)),
+            None => crate::i18n::tr("сон").to_string(),
+        },
+        "sleep",
+        p.sleep.active(),
+        p.loaded,
+    ));
+    extra.push((
+        match p.ab {
+            AbLoop::Off => "A-B".to_string(),
+            AbLoop::A(_) => "A-".to_string(),
+            AbLoop::Both(..) => "A-B".to_string(),
+        },
+        "ab",
+        p.ab != AbLoop::Off,
+        p.loaded,
+    ));
+    if !p.chapters.is_empty() {
+        extra.push((crate::tf!("главы {}", "chapters {}", "capítulos {}", p.chapters.len()), "chapters", p.chap_panel, true));
+    }
+    for (label, a, sel, on) in extra {
+        let bw = ui.f.width(PX, &label) + 16;
+        if rx - bw > left_end + 130 {
+            rx -= bw;
+            ui.button(R::new(rx, y, bw, bs), &label, "", Tone::Ghost, sel, on, Act::Btn(a));
+            rx -= 8;
+        }
+    }
     // громкость: значок и 10 клеток
     let vw = 10 * 8;
     let vx = rx - vw - 4;
@@ -614,7 +797,46 @@ fn tip(a: &str) -> &'static str {
         "shot" => "сохранить кадр · c",
         "info" => "сведения · i",
         "full" => "во весь экран · f",
+        "sleep" => "таймер сна · t",
+        "ab" => "повтор отрезка A-B · b",
+        "chapters" => "главы · h",
         _ => "",
+    }
+}
+
+/// the chapter list: a panel at the left under the title bar; the one that plays is marked, a click goes there
+fn chapters(ui: &mut Ui, p: &P, w: i32, h: i32) {
+    let t = ui.t;
+    let row = 24;
+    // room: below the title bar, above the control panel
+    let fit = (((h - 46 - 100 - 40) / row).max(3) as usize).min(p.chapters.len());
+    let cur = extras::chapter_at(&p.chapters, p.pos).unwrap_or(0);
+    // the window of rows follows the current chapter
+    let first = cur.saturating_sub(fit / 2).min(p.chapters.len() - fit);
+    let pw = (w / 2).clamp(240, 380).min(w - 24);
+    let r = R::new(12, 46, pw, 40 + fit as i32 * row);
+    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    ui.zone(r, Act::Block, Cur::Default);
+    ui.cv.fill(R::new(r.x + 12, r.y + 15, 6, 6), t.red);
+    let head = crate::tf!("глава {} из {}", "chapter {} of {}", "capítulo {} de {}", cur + 1, p.chapters.len());
+    ui.cv.text_in(ui.f, PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), &head, t.text);
+    let mut y = r.y + 36;
+    for i in first..first + fit {
+        let line = R::new(r.x + 6, y, r.w - 12, row - 2);
+        if i == cur {
+            ui.cv.fill(line, t.surface_hi);
+            ui.cv.fill(R::new(line.x, line.y, 3, line.h), t.red);
+        }
+        ui.zone(line, Act::Chap(i), Cur::Pointer);
+        let hover = p.ptr.is_some_and(|(x, y)| line.contains(x, y));
+        if hover && i != cur {
+            ui.cv.fill(line, t.surface);
+        }
+        let time = neri_px::clock(p.chapters[i].t);
+        let tw = ui.f.width(PX, &time) + 8;
+        ui.cv.text_in(ui.f, PX, R::new(line.x + 10, y, line.w - tw - 14, row - 2), &p.chapter_name(i), if i == cur { t.text } else { t.text_dim });
+        ui.cv.text_right(ui.f, PX, R::new(line.x, y, line.w - 6, row - 2), &time, t.text_faint);
+        y += row;
     }
 }
 
@@ -734,5 +956,130 @@ mod playlist_tests {
         assert!(human(1536).starts_with("1.5 "));
         assert!(human(5 * 1024 * 1024 * 1024).starts_with("5.0 "));
         assert!(human(i64::MAX).contains('.'), "the biggest number still reads");
+    }
+}
+
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn player(list: &[&str]) -> P {
+        P::new(crate::look::Look::load_mode("play", Some(false)), list.iter().map(PathBuf::from).collect(), 0)
+    }
+
+    fn sets(p: &P, key: &str) -> Vec<String> {
+        p.fx.iter().filter_map(|f| if let Fx::Set(k, v) = f { (*k == key).then(|| v.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn when_the_sleep_time_is_up_playback_pauses_once() {
+        let mut p = player(&["/v/a.mkv"]);
+        let t0 = Instant::now();
+        p.sleep.press(t0); // 15 minutes
+        p.sleep_tick(t0 + Duration::from_secs(14 * 60));
+        assert!(sets(&p, "pause").is_empty(), "not yet");
+        p.sleep_tick(t0 + Duration::from_secs(15 * 60));
+        assert_eq!(sets(&p, "pause"), ["yes"]);
+        p.sleep_tick(t0 + Duration::from_secs(16 * 60));
+        assert_eq!(sets(&p, "pause").len(), 1, "it does not fire twice");
+        // already paused: no second pause command
+        let mut q = player(&["/v/a.mkv"]);
+        q.paused = true;
+        q.sleep.press(t0);
+        q.sleep_tick(t0 + Duration::from_secs(16 * 60));
+        assert!(sets(&q, "pause").is_empty());
+        assert!(!q.sleep.active(), "but the timer is used up");
+    }
+
+    #[test]
+    fn the_ab_loop_button_tells_mpv_each_end_and_a_file_change_forgets_it() {
+        let mut p = player(&["/v/a.mkv"]);
+        p.pos = 12.0;
+        p.ab_press();
+        assert_eq!((sets(&p, "ab-loop-a"), sets(&p, "ab-loop-b")), (vec!["12.000".to_string()], vec!["no".to_string()]));
+        p.pos = 40.0;
+        p.ab_press();
+        assert_eq!(sets(&p, "ab-loop-b").last().map(|s| s.as_str()), Some("40.000"));
+        p.pos = 20.0;
+        p.fx.clear();
+        p.file_loaded();
+        assert_eq!(p.ab, AbLoop::Off, "a new file starts without a loop");
+        p.pos = 5.0;
+        p.ab_press();
+        p.pos = 5.1;
+        p.fx.clear();
+        p.ab_press();
+        assert!(p.fx.is_empty(), "a B that is not later than A changes nothing");
+    }
+
+    #[test]
+    fn a_folder_remembers_its_speed_and_another_folder_does_not_inherit_it() {
+        let d = std::env::temp_dir().join(format!("neri-play-speed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let file = d.join("speeds.tsv");
+        let mut p = player(&["/lectures/a.mkv", "/films/b.mkv"]);
+        p.speeds_path = Some(file.clone());
+        p.file_loaded();
+        assert!(sets(&p, "speed").is_empty(), "nothing remembered: normal speed, nothing sent");
+        p.set_speed_to(1.5);
+        assert_eq!(Speeds::load(&file).get(Path::new("/lectures")), Some(1.5), "saved at once");
+        // the next run
+        let mut q = player(&["/lectures/a.mkv"]);
+        q.speeds = Speeds::load(&file);
+        q.file_loaded();
+        assert_eq!(sets(&q, "speed"), ["1.5"]);
+        assert!((q.speed - 1.5).abs() < 1e-9);
+        // a list that moves to another folder returns to normal there
+        q.list = vec![PathBuf::from("/lectures/a.mkv"), PathBuf::from("/films/b.mkv")];
+        q.idx = 1;
+        q.fx.clear();
+        q.file_loaded();
+        assert_eq!(sets(&q, "speed"), ["1"]);
+        // a bad place for the file: the speed still applies and the user is told
+        let mut r = player(&["/x/a.mkv"]);
+        r.speeds_path = Some(file.join("no/way"));
+        r.file_loaded();
+        r.set_speed_to(2.0);
+        assert!(r.toast.as_ref().is_some_and(|t| t.0.contains("no/way") || t.0.contains("speeds.tsv")), "{:?}", r.toast);
+        assert_eq!(sets(&r, "speed"), ["2"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_speed_from_a_controller_is_kept_in_range() {
+        let mut p = player(&["https://x.org/a.mp4"]);
+        p.set_speed_to(99.0);
+        assert_eq!(sets(&p, "speed"), ["4"]);
+        p.set_speed_to(f64::NAN);
+        assert_eq!(sets(&p, "speed").last().map(|s| s.as_str()), Some("1"));
+    }
+
+    #[test]
+    fn chapter_keys_do_nothing_without_chapters_and_seek_with_them() {
+        let mut p = player(&["/v/a.mkv"]);
+        p.chapter_step(1);
+        assert!(p.fx.is_empty() && p.toast.is_some(), "no chapters: told, nothing sent");
+        p.chapters = vec![Chapter { t: 0.0, title: "One".into() }, Chapter { t: 90.0, title: String::new() }];
+        p.pos = 10.0;
+        p.chapter_step(1);
+        assert_eq!(p.fx, vec![Fx::Cmd(vec!["seek".into(), "90.000".into(), "absolute+exact".into()])]);
+        assert_eq!(p.chapter_name(0), "One");
+        assert!(p.chapter_name(1).contains('2'), "an untitled chapter is numbered: {}", p.chapter_name(1));
+        p.fx.clear();
+        p.pos = 95.0;
+        p.chapter_step(1);
+        assert!(p.fx.is_empty(), "at the last chapter, next stays");
+    }
+
+    #[test]
+    fn the_subtitle_delay_is_sent_as_an_absolute_value() {
+        let mut p = player(&["/v/a.mkv"]);
+        p.sub_delay_step(0.1);
+        p.sub_delay_step(0.1);
+        p.sub_delay_step(0.1);
+        assert_eq!(sets(&p, "sub-delay"), ["0.1", "0.2", "0.3"]);
+        p.sub_delay_step(0.0);
+        assert_eq!(sets(&p, "sub-delay").last().map(|s| s.as_str()), Some("0"), "ctrl+z resets");
     }
 }

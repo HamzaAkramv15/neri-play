@@ -141,4 +141,13 @@ const PAIRS: &[(&str, &str)] = &[
     ("во весь экран · f", "fullscreen · f"),
     ("нет файлов", "no files"),
     ("файл кончился", "end of file"),
+    ("сон", "sleep"),
+    ("таймер сна выключен", "sleep timer off"),
+    ("таймер сна: остановлено", "sleep timer: stopped"),
+    ("повтор отрезка выключен", "repeat of the section off"),
+    ("конец отрезка должен быть позже начала", "the end must be after the start"),
+    ("в файле нет глав", "no chapters in this file"),
+    ("таймер сна · t", "sleep timer · t"),
+    ("повтор отрезка A-B · b", "repeat section A-B · b"),
+    ("главы · h", "chapters · h"),
 ];

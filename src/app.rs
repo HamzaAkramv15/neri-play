@@ -196,6 +196,8 @@ pub fn run(mut p: P) -> i32 {
         ("mute", 'b'),
         ("speed", 'd'),
         ("loop-file", 's'),
+        ("loop-playlist", 's'),
+        ("sub-delay", 'd'),
         ("media-title", 's'),
         ("metadata/by-key/artist", 's'),
         ("vo-configured", 'b'),
@@ -218,6 +220,8 @@ pub fn run(mut p: P) -> i32 {
     ] {
         mpv.observe(k.0, k.1);
     }
+    p.speeds_path = Some(state.join("speeds.tsv"));
+    p.speeds = crate::extras::Speeds::load(&state.join("speeds.tsv"));
     for f in &p.list {
         mpv.cmd(&["loadfile", &f.to_string_lossy(), "append"]);
     }
@@ -327,6 +331,14 @@ impl App {
             Cmd::SeekRel(s) => self.p.seek_rel(s),
             Cmd::SeekAbs(t) if self.p.dur > 0.0 => self.p.seek_frac(t / self.p.dur, true),
             Cmd::Volume(v) => self.p.set_volume(v * 100.0),
+            Cmd::Rate(r) => self.p.set_speed_to(r),
+            Cmd::Loop(m) => {
+                let (f, l) = m.mpv_values();
+                self.p.looping = f == "inf";
+                self.p.loop_pl = l == "inf";
+                self.p.fx.push(Fx::Set("loop-file", f.into()));
+                self.p.fx.push(Fx::Set("loop-playlist", l.into()));
+            }
             Cmd::Quit => self.quit = true,
             _ => {}
         }
@@ -349,6 +361,8 @@ impl App {
             volume: p.volume / 100.0,
             can_next: p.list.len() > 1 && p.idx + 1 < p.list.len(),
             can_prev: p.list.len() > 1 && p.idx > 0,
+            rate: p.speed,
+            loop_mode: crate::mpris::LoopMode::from_flags(p.looping, p.loop_pl),
         };
         m.publish(snap, p.pos);
     }
@@ -372,6 +386,8 @@ impl App {
                 Event::FileLoaded => {
                     self.p.loaded = true;
                     self.p.err = None;
+                    self.p.file_loaded();
+                    self.read_chapters();
                     self.dirty = true;
                 }
                 Event::VideoReconfig => self.dirty = true,
@@ -392,7 +408,28 @@ impl App {
         self.effects();
     }
 
+    /// the chapters of the open file (empty when it has none)
+    fn read_chapters(&mut self) {
+        let n: usize = self.mpv.get("chapter-list/count").and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        self.p.chapters = (0..n.min(2000))
+            .filter_map(|i| {
+                let t: f64 = self.mpv.get(&format!("chapter-list/{i}/time"))?.trim().parse().ok()?;
+                let title = self.mpv.get(&format!("chapter-list/{i}/title")).unwrap_or_default();
+                Some(crate::extras::Chapter { t, title })
+            })
+            .collect();
+        if self.p.chapters.is_empty() {
+            self.p.chap_panel = false;
+        }
+    }
+
     fn tick(&mut self) {
+        let now = Instant::now();
+        self.p.sleep_tick(now);
+        if self.p.sleep.active() && self.p.ui_visible() {
+            self.dirty = true;
+        }
+        self.effects();
         if self.p.look.stale() {
             let font = self.p.look.font("view").to_string();
             self.p.look = crate::look::Look::load("play");
@@ -573,7 +610,9 @@ impl App {
         let step = if s { 1.0 } else if c { 30.0 } else { 5.0 };
         match e.keysym {
             Keysym::Escape => {
-                if p.info {
+                if p.chap_panel {
+                    p.chap_panel = false;
+                } else if p.info {
                     p.info = false;
                 } else if p.full {
                     p.btn("full");
@@ -601,8 +640,16 @@ impl App {
                 38 => p.btn("loop"),       // l
                 33 => p.btn("full"),       // f
                 50 => p.btn("mute"),       // m
+                49 if s => p.chapter_step(1),  // shift+n
+                25 if s => p.chapter_step(-1), // shift+p
                 49 => p.go(1),             // n
                 25 => p.go(-1),            // p
+                20 => p.btn("sleep"),      // t
+                48 => p.btn("ab"),         // b
+                35 => p.btn("chapters"),   // h
+                44 if c => p.sub_delay_step(0.0), // ctrl+z
+                44 if s => p.sub_delay_step(0.1), // shift+z
+                44 => p.sub_delay_step(-0.1),     // z
                 30 => p.btn("audio"),      // a
                 31 => p.btn("subs"),       // s
                 45 => p.btn("pixel"),      // x
@@ -650,7 +697,7 @@ impl App {
                     self.p.active_at = Instant::now();
                 }
                 let z = self.zone_at(x, y);
-                self.p.over_ui = matches!(z.as_ref().map(|z| &z.act), Some(Act::Btn(_) | Act::Block | Act::Seek | Act::Vol));
+                self.p.over_ui = matches!(z.as_ref().map(|z| &z.act), Some(Act::Btn(_) | Act::Chap(_) | Act::Block | Act::Seek | Act::Vol));
                 match self.drag {
                     Some(Drag::Seek(x0, x1)) => {
                         let k = Self::frac_in(x, x0, x1);
@@ -665,7 +712,7 @@ impl App {
                     }
                     None => {
                         let shape = match z.map(|z| z.act) {
-                            Some(Act::Btn(_) | Act::Seek | Act::Vol) => Shape::Pointer,
+                            Some(Act::Btn(_) | Act::Chap(_) | Act::Seek | Act::Vol) => Shape::Pointer,
                             _ => Shape::Default,
                         };
                         if moved || !self.cursor_hidden {
@@ -724,8 +771,10 @@ impl App {
                     self.drag = None;
                     if let Some(a) = self.press_act.take() {
                         if self.zone_at(x, y).map(|z| z.act == a).unwrap_or(false) {
-                            if let Act::Btn(b) = a {
-                                self.p.btn(b);
+                            match a {
+                                Act::Btn(b) => self.p.btn(b),
+                                Act::Chap(i) => self.p.chapter_goto(i),
+                                _ => {}
                             }
                         }
                     }

@@ -28,8 +28,63 @@ pub enum Cmd {
     SeekAbs(f64),
     /// 0.0 .. 1.3
     Volume(f64),
+    /// playback speed, 1.0 is normal
+    Rate(f64),
+    Loop(LoopMode),
     Quit,
 }
+
+/// MPRIS `LoopStatus`: "None", "Track" (this file again) or "Playlist" (the whole list again)
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum LoopMode {
+    #[default]
+    None,
+    Track,
+    Playlist,
+}
+
+impl LoopMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            LoopMode::None => "None",
+            LoopMode::Track => "Track",
+            LoopMode::Playlist => "Playlist",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<LoopMode> {
+        match s {
+            "None" => Some(LoopMode::None),
+            "Track" => Some(LoopMode::Track),
+            "Playlist" => Some(LoopMode::Playlist),
+            _ => None,
+        }
+    }
+
+    /// from the two mpv flags (repeat file, repeat playlist): the file wins when both are on
+    pub fn from_flags(file: bool, playlist: bool) -> LoopMode {
+        if file {
+            LoopMode::Track
+        } else if playlist {
+            LoopMode::Playlist
+        } else {
+            LoopMode::None
+        }
+    }
+
+    /// the two mpv values ("loop-file", "loop-playlist")
+    pub fn mpv_values(self) -> (&'static str, &'static str) {
+        match self {
+            LoopMode::None => ("no", "no"),
+            LoopMode::Track => ("inf", "no"),
+            LoopMode::Playlist => ("no", "inf"),
+        }
+    }
+}
+
+/// the speed range a controller may ask for (the same as the Player's own keys allow)
+pub const RATE_MIN: f64 = 0.25;
+pub const RATE_MAX: f64 = 4.0;
 
 /// what the app tells the bus
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -43,6 +98,8 @@ pub struct Snap {
     pub volume: f64,
     pub can_next: bool,
     pub can_prev: bool,
+    pub rate: f64,
+    pub loop_mode: LoopMode,
 }
 
 impl Snap {
@@ -190,11 +247,29 @@ impl Player {
     }
     #[zbus(property)]
     fn loop_status(&self) -> String {
-        "None".into()
+        self.0.snap().loop_mode.name().into()
+    }
+    #[zbus(property)]
+    fn set_loop_status(&self, v: String) {
+        if let Some(m) = LoopMode::parse(&v) {
+            self.0.send(Cmd::Loop(m));
+        }
     }
     #[zbus(property)]
     fn rate(&self) -> f64 {
-        1.0
+        let r = self.0.snap().rate;
+        if r > 0.0 {
+            r
+        } else {
+            1.0
+        }
+    }
+    #[zbus(property)]
+    fn set_rate(&self, v: f64) {
+        // a rate outside the range is refused by ignoring it; the spec says 0 must not be set
+        if v.is_finite() && (RATE_MIN..=RATE_MAX).contains(&v) {
+            self.0.send(Cmd::Rate(v));
+        }
     }
     #[zbus(property)]
     fn shuffle(&self) -> bool {
@@ -218,11 +293,11 @@ impl Player {
     }
     #[zbus(property)]
     fn minimum_rate(&self) -> f64 {
-        1.0
+        RATE_MIN
     }
     #[zbus(property)]
     fn maximum_rate(&self) -> f64 {
-        1.0
+        RATE_MAX
     }
     #[zbus(property)]
     fn can_go_next(&self) -> bool {
@@ -296,6 +371,12 @@ impl Server {
         if (s.volume - self.last.volume).abs() > 1e-6 {
             changed.insert("Volume", Value::from(s.volume));
         }
+        if (s.rate - self.last.rate).abs() > 1e-6 && s.rate > 0.0 {
+            changed.insert("Rate", Value::from(s.rate));
+        }
+        if s.loop_mode != self.last.loop_mode {
+            changed.insert("LoopStatus", Value::from(s.loop_mode.name()));
+        }
         if s.can_next != self.last.can_next {
             changed.insert("CanGoNext", Value::from(s.can_next));
         }
@@ -347,6 +428,18 @@ mod tests {
     }
 
     #[test]
+    fn loop_modes_map_both_ways_and_the_file_wins() {
+        for m in [LoopMode::None, LoopMode::Track, LoopMode::Playlist] {
+            assert_eq!(LoopMode::parse(m.name()), Some(m));
+            let (f, p) = m.mpv_values();
+            assert_eq!(LoopMode::from_flags(f == "inf", p == "inf"), m, "{m:?}");
+        }
+        assert_eq!(LoopMode::from_flags(true, true), LoopMode::Track);
+        assert_eq!(LoopMode::parse("track"), None, "the names are exact");
+        assert_eq!(LoopMode::parse(""), None);
+    }
+
+    #[test]
     fn a_path_becomes_a_file_url() {
         assert_eq!(url_of("/music/a b.flac"), "file:///music/a%20b.flac");
         assert_eq!(url_of("/home/x/Музыка.mp3"), "file:///home/x/%D0%9C%D1%83%D0%B7%D1%8B%D0%BA%D0%B0.mp3"); // i18n-ok
@@ -390,6 +483,23 @@ mod tests {
         c.call_method(Some("org.mpris.MediaPlayer2.neri-play-test"), PATH, Some(PLAYER), "Seek", &(2_000_000i64,)).unwrap();
         lp.dispatch(Some(std::time::Duration::from_millis(500)), &mut ()).unwrap();
         assert_eq!(seen.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), Cmd::SeekRel(2.0));
+        // speed and repeat: read like a controller, set like a controller
+        server.publish(Snap { has_file: true, rate: 1.5, loop_mode: LoopMode::Playlist, ..Default::default() }, 0.0);
+        assert_eq!(f64::try_from(prop(PLAYER, "Rate")).unwrap(), 1.5);
+        assert_eq!(String::try_from(prop(PLAYER, "LoopStatus")).unwrap(), "Playlist");
+        assert_eq!(f64::try_from(prop(PLAYER, "MinimumRate")).unwrap(), RATE_MIN);
+        assert_eq!(f64::try_from(prop(PLAYER, "MaximumRate")).unwrap(), RATE_MAX);
+        let mut set = |name: &str, v: zbus::zvariant::Value<'_>| {
+            c.call_method(Some("org.mpris.MediaPlayer2.neri-play-test"), PATH, Some("org.freedesktop.DBus.Properties"), "Set", &(PLAYER, name, v)).unwrap();
+            lp.dispatch(Some(std::time::Duration::from_millis(500)), &mut ()).unwrap();
+        };
+        set("Rate", Value::F64(2.0));
+        assert_eq!(seen.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), Cmd::Rate(2.0));
+        set("LoopStatus", Value::from("Track"));
+        assert_eq!(seen.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), Cmd::Loop(LoopMode::Track));
+        set("Rate", Value::F64(0.0)); // refused: nothing arrives
+        set("LoopStatus", Value::from("Sideways"));
+        assert!(seen.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "bad values are ignored");
         // a pause is announced: the status the next reader sees follows
         server.publish(Snap { has_file: true, paused: true, ..Default::default() }, 3.0);
         assert_eq!(String::try_from(prop(PLAYER, "PlaybackStatus")).unwrap(), "Paused");

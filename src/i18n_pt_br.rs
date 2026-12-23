@@ -35,4 +35,13 @@ const PT_BR: &[(&str, &str)] = &[
     ("subtitles · s", "legendas · s"),
     ("tracks", "faixas"),
     ("video", "vídeo"),
+    ("sleep", "sono"),
+    ("sleep timer off", "timer de sono desligado"),
+    ("sleep timer: stopped", "timer de sono: parado"),
+    ("repeat of the section off", "repetição do trecho desligada"),
+    ("the end must be after the start", "o fim deve ser depois do início"),
+    ("no chapters in this file", "este arquivo não tem capítulos"),
+    ("sleep timer · t", "timer de sono · t"),
+    ("repeat section A-B · b", "repetir trecho A-B · b"),
+    ("chapters · h", "capítulos · h"),
 ];

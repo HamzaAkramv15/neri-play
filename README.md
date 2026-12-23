@@ -65,6 +65,18 @@ by commas.
 | A, S, L | next audio track, next subtitles, loop the file |
 | X, C, I, E | pixel scaling, save the frame, details, open its folder |
 | Home, Esc or Q | from the start, close |
+| T | sleep timer: stops playback after 15, 30, 45, 60 or 90 minutes (the button in the bar does the same) |
+| B | repeat a section: first press sets the start A, second the end B, third clears it |
+| H, Shift+N, Shift+P | list of chapters (when the file has them; click a row to go there), next and previous chapter |
+| Z, Shift+Z, Ctrl+Z | subtitles 0.1 s earlier, 0.1 s later, back to no delay |
+
+The speed you set with `[`, `]` or Backspace is remembered for the folder (in
+`~/.local/state/neri/play/speeds.tsv`) and used the next time something from that folder plays;
+normal speed is not stored. The sleep timer lives for the run only.
+
+Other programs control the player over MPRIS (`playerctl`, the shell's media widget): play, pause,
+seek, volume, speed (`Rate`) and repeat (`LoopStatus`: none, this file, the whole list). Shuffle is
+not offered.
 
 ## Look and themes
 

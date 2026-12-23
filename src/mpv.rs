@@ -68,6 +68,8 @@ struct Api {
     wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *mut RawEvent,
     set_wakeup_callback: unsafe extern "C" fn(*mut c_void, Option<Cb>, *mut c_void),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
     rc_create: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut RenderParam) -> c_int,
     rc_set_update_callback: unsafe extern "C" fn(*mut c_void, Option<Cb>, *mut c_void),
     rc_update: unsafe extern "C" fn(*mut c_void) -> u64,
@@ -109,6 +111,8 @@ fn load() -> Result<Api, String> {
         wait_event: sym!("mpv_wait_event"),
         set_wakeup_callback: sym!("mpv_set_wakeup_callback"),
         error_string: sym!("mpv_error_string"),
+        get_property_string: sym!("mpv_get_property_string"),
+        free: sym!("mpv_free"),
         rc_create: sym!("mpv_render_context_create"),
         rc_set_update_callback: sym!("mpv_render_context_set_update_callback"),
         rc_update: sym!("mpv_render_context_update"),
@@ -205,6 +209,19 @@ impl Mpv {
         let (Ok(k), Ok(v)) = (CString::new(k), CString::new(v)) else { return };
         let mut p = v.as_ptr();
         unsafe { (self.api.set_property_async)(self.h, 0, k.as_ptr(), FMT_STRING, &mut p as *mut *const c_char as *mut c_void) };
+    }
+
+    /// the value of a property as text, right now (used for the chapter list, which is small and ready once a file is open)
+    pub fn get(&self, k: &str) -> Option<String> {
+        let c = CString::new(k).ok()?;
+        let p = unsafe { (self.api.get_property_string)(self.h, c.as_ptr()) };
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: mpv returns a NUL-terminated string that we copy and then give back with mpv_free
+        let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().to_string();
+        unsafe { (self.api.free)(p as *mut c_void) };
+        Some(s)
     }
 
     pub fn observe(&self, k: &str, fmt: char) {
