@@ -5,6 +5,7 @@
 use crate::font::PX;
 use crate::gfx::{BoxStyle, R};
 use crate::ui::{Cur, Tone};
+use neri_px::orbit;
 use std::path::{Path, PathBuf};
 use crate::extras::{self, AbLoop, Chapter, Eq, Prefs, Sleep, Speeds};
 use std::time::Instant;
@@ -698,6 +699,81 @@ fn human(b: i64) -> String {
     }
 }
 
+/// a floating plate (bars, panels, hints): glass at the dense popup tier in the Orbit look; `old` is the box of the other looks
+fn panel(ui: &mut Ui, r: R, pill: bool, old: &BoxStyle) {
+    if orbit::on() {
+        let k = orbit::tok(ui);
+        let fill = k.glass.popup_solid;
+        let fill = fill.alpha((fill.a() as f32 / 255.0).max(0.9));
+        let rad = if pill { neri_px::tokens::pill(r.h) } else { k.radii.lg.min(r.h / 2) };
+        ui.cv.glass(r, rad, fill, k.border.glass, k.border.highlight, 6);
+    } else {
+        ui.cv.pxbox(r, old);
+    }
+}
+
+/// the marker before a panel title: a small accent dot in the Orbit look, the pixel square otherwise
+fn marker(ui: &mut Ui, x: i32, y: i32) {
+    if orbit::on() {
+        let c = orbit::tok(ui).roles.accent;
+        ui.cv.rounded(R::new(x, y, 6, 6), 3, c);
+    } else {
+        let c = ui.t.red;
+        ui.cv.fill(R::new(x, y, 6, 6), c);
+    }
+}
+
+/// a row of a list: the current one is the tinted pill with the accent bar, a hovered one the quiet tint
+fn row_on(ui: &mut Ui, line: R) {
+    if orbit::on() {
+        orbit::select(ui, line, true);
+    } else {
+        row_on(ui, line);
+    }
+}
+
+fn row_off(ui: &mut Ui, line: R) {
+    if orbit::on() {
+        orbit::hover(ui, line);
+    } else {
+        let t = ui.t;
+        ui.cv.fill(line, t.surface);
+    }
+}
+
+/// an icon-only button of the bars: round, line glyph; the play button is the accent disc
+fn ibtn(ui: &mut Ui, r: R, icon: &str, tone: Tone, sel: bool, on: bool, act: Act) {
+    if !orbit::on() {
+        return {
+            ui.button(r, "", icon, tone, sel, on, act);
+        };
+    }
+    if tone == Tone::Primary {
+        let k = orbit::tok(ui);
+        let hov = on && ui.hover(r);
+        let (pr, run) = neri_px::motion::follow((r.x, r.y + 1_000_000), if hov && ui.down { 1.0 } else { 0.0 });
+        ui.anim |= run;
+        let d = r.inset((pr * 2.0).round() as i32);
+        let fill = if !on { k.roles.accent.alpha(0.4) } else if hov { k.roles.accent.lerp(neri_px::theme::WHITE, 0.18) } else { k.roles.accent };
+        ui.cv.rounded(d, d.h / 2, fill);
+        orbit::glyph(ui, orbit::menu_icon(icon), d, 16, k.on_accent);
+        if on {
+            ui.zone(r, act, Cur::Pointer);
+        }
+    } else {
+        orbit::icon_btn(ui, r, icon, sel, on, act);
+    }
+}
+
+/// a text chip of the bars
+fn chip(ui: &mut Ui, r: R, label: &str, sel: bool, on: bool, act: Act) {
+    if orbit::on() {
+        orbit::button(ui, r, label, PX, orbit::Kind::Ghost, sel, on, 0, act);
+    } else {
+        ui.button(r, label, "", Tone::Ghost, sel, on, act);
+    }
+}
+
 fn ease(born: Instant, ms: f32, p: &P) -> f32 {
     let d = p.look.dur(ms);
     if d <= 0.0 {
@@ -730,6 +806,10 @@ pub fn explain_error(raw: &str) -> String {
 /// true — на холсте что-то нарисовано (false: панели спрятаны, поверх кадра видео пусто)
 pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
     let t = ui.t;
+    let open = orbit::frame(&p.look.motion, neri_px::motion::Reveal::Window, neri_px::motion::Group::Window, p.born, true);
+    if orbit::on() {
+        ui.cv.opacity = open.0.alpha;
+    }
     let mut drew = bg;
     if bg {
         ui.cv.clear(t.bg.alpha(t.glass.max(0.92)));
@@ -775,8 +855,12 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
     if p.paused && p.video && p.err.is_none() {
         drew = true;
         let r = R::new(w / 2 - 34, h / 2 - 34, 68, 68);
-        ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.85), t.border.lerp(t.red, 0.5)).shadow(3));
-        ui.cv.icon("play", r.x + 17, r.y + 17, 5, t.red);
+        panel(ui, r, orbit::on(), &BoxStyle::new(t.panel.alpha(0.85), t.border.lerp(t.red, 0.5)).shadow(3));
+        if orbit::on() {
+            orbit::glyph(ui, "play", r, 32, orbit::tok(ui).roles.accent);
+        } else {
+            ui.cv.icon("play", r.x + 17, r.y + 17, 5, t.red);
+        }
     }
     if p.info {
         info(ui, p, w);
@@ -803,11 +887,25 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
             drew = true;
             let tw = ui.w(PX, s).min(w - 60) + 36;
             let r = R::new((w - tw) / 2, 54, tw, 32);
-            ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.95), t.red).shadow(3));
-            ui.cv.fill(R::new(r.x + 12, r.cy() - 3, 6, 6), t.red);
+            panel(ui, r, true, &BoxStyle::new(t.panel.alpha(0.95), t.red).shadow(3));
+            if orbit::on() {
+                orbit::glyph(ui, "info", R::new(r.x + 10, r.y, 18, r.h), 14, orbit::tok(ui).roles.accent);
+            } else {
+                ui.cv.fill(R::new(r.x + 12, r.cy() - 3, 6, 6), t.red);
+            }
             ui.cv.text_in(ui.f, PX, R::new(r.x + 26, r.y, r.w - 32, r.h), s, t.text);
             ui.anim = true;
         }
+    }
+    if orbit::on() {
+        // the shared Window reveal: fade in and grow from 0.92 about the centre
+        let (fr, running) = open;
+        ui.cv.opacity = 1.0;
+        if running {
+            ui.anim = true;
+            ui.cv.zoom_about(w as f32 / 2.0, h as f32 / 2.0, fr.scale);
+        }
+        return drew;
     }
     let k = ease(p.born, 260.0, p);
     if k < 1.0 {
@@ -819,23 +917,34 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
 
 fn top(ui: &mut Ui, p: &P, w: i32) {
     let t = ui.t;
-    let r = R::new(0, 0, w, 34);
-    ui.cv.fill(r, t.panel.alpha(0.88));
-    ui.cv.fill(R::new(0, r.bottom() - 1, w, 1), t.border);
+    let ob = orbit::on();
+    let r = if ob { R::new(8, 6, w - 16, 36) } else { R::new(0, 0, w, 34) };
+    if ob {
+        panel(ui, r, true, &BoxStyle::new(t.panel, t.border));
+    } else {
+        ui.cv.fill(r, t.panel.alpha(0.88));
+        ui.cv.fill(R::new(0, r.bottom() - 1, w, 1), t.border);
+    }
     ui.zone(r, Act::Block, Cur::Default);
-    ui.cv.icon(if p.video { "screen" } else { "music" }, 10, 10, 2, t.red);
+    let (ox, oy) = if ob { (r.x + 8, r.y + 1) } else { (0, 0) };
+    if ob {
+        orbit::glyph(ui, if p.video { "screen" } else { "music" }, R::new(ox + 4, r.y, 20, r.h), 16, orbit::tok(ui).roles.accent);
+    } else {
+        ui.cv.icon(if p.video { "screen" } else { "music" }, 10, 10, 2, t.red);
+    }
     let mut name = p.name();
     if !p.artist.is_empty() && !p.video {
         name = format!("{} — {}", p.artist, name);
     }
-    let nw = ui.cv.text_in(ui.f, PX, R::new(32, 0, w * 2 / 3, 34), &name, t.text);
+    let tx = if ob { ox + 30 } else { 32 };
+    let nw = ui.cv.text_in(ui.f, PX, R::new(tx, oy - 1, w * 2 / 3, r.h), &name, t.text);
     if p.list.len() > 1 {
-        ui.cv.text_in(ui.f, PX, R::new(32 + nw + 12, 0, 120, 34), &format!("{} / {}", p.idx + 1, p.list.len()), t.text_faint);
+        ui.cv.text_in(ui.f, PX, R::new(tx + nw + 12, oy - 1, 120, r.h), &format!("{} / {}", p.idx + 1, p.list.len()), t.text_faint);
     }
-    let bs = 26;
-    ui.button(R::new(w - bs - 6, 4, bs, bs), "", "close", Tone::Ghost, false, true, Act::Btn("close"));
+    let bs = if ob { 28 } else { 26 };
+    ibtn(ui, if ob { R::new(r.right() - bs - 4, r.y + (r.h - bs) / 2, bs, bs) } else { R::new(w - bs - 6, 4, bs, bs) }, "close", Tone::Ghost, false, true, Act::Btn("close"));
     if p.vw > 0 && p.video {
-        ui.cv.text_right(ui.f, PX, R::new(0, 0, w - bs - 18, 34), &format!("{} × {}", p.vw, p.vh), t.text_dim);
+        ui.cv.text_right(ui.f, PX, R::new(0, oy - 1, w - bs - if ob { 32 } else { 18 }, r.h), &format!("{} × {}", p.vw, p.vh), t.text_dim);
     }
 }
 
@@ -843,12 +952,17 @@ fn top(ui: &mut Ui, p: &P, w: i32) {
 fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
     let t = ui.t;
     let r = R::new(12, h - 84, w - 24, 72);
-    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.94), t.border.lerp(t.red, 0.5)).shadow(4));
+    panel(ui, r, false, &BoxStyle::new(t.panel.alpha(0.94), t.border.lerp(t.red, 0.5)).shadow(4));
     ui.zone(r, Act::Block, Cur::Default);
     // шкала: сыграно — акцент, в буфере — светлее, курсор — ember
     let sr = R::new(r.x + 14, r.y + 10, r.w - 28, 12);
     let track = R::new(sr.x, sr.y + 3, sr.w, 6);
-    ui.cv.fill(track, t.surface.lerp(t.border, 0.4));
+    let ob = orbit::on();
+    if ob {
+        ui.cv.rounded(track, 3, t.surface_hi);
+    } else {
+        ui.cv.fill(track, t.surface.lerp(t.border, 0.4));
+    }
     let k = match p.seek_drag {
         Some(k) => k,
         None if p.dur > 0.0 => (p.pos / p.dur).clamp(0.0, 1.0),
@@ -856,15 +970,26 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
     };
     if p.dur > 0.0 && p.cache > 0.0 {
         let c = ((p.pos + p.cache) / p.dur).clamp(0.0, 1.0);
-        ui.cv.fill(R::new(track.x, track.y, (track.w as f64 * c) as i32, track.h), t.surface_hi);
+        let cw = (track.w as f64 * c) as i32;
+        if ob {
+            ui.cv.rounded(R::new(track.x, track.y, cw.max(6), track.h), 3, t.text_faint.alpha(0.35));
+        } else {
+            ui.cv.fill(R::new(track.x, track.y, cw, track.h), t.surface_hi);
+        }
     }
     let px = (track.w as f64 * k) as i32;
-    ui.cv.fill(R::new(track.x, track.y, px, track.h), t.red);
-    // клетки поверх: шкала из сегментов, как остальные в шелле
-    let mut x = track.x + 8;
-    while x < track.right() {
-        ui.cv.fill(R::new(x, track.y, 1, track.h), t.panel.alpha(0.6));
-        x += 8;
+    if ob {
+        if px > 0 {
+            ui.cv.rounded(R::new(track.x, track.y, px.max(6), track.h), 3, orbit::tok(ui).roles.accent);
+        }
+    } else {
+        ui.cv.fill(R::new(track.x, track.y, px, track.h), t.red);
+        // клетки поверх: шкала из сегментов, как остальные в шелле
+        let mut x = track.x + 8;
+        while x < track.right() {
+            ui.cv.fill(R::new(x, track.y, 1, track.h), t.panel.alpha(0.6));
+            x += 8;
+        }
     }
     if p.dur > 0.0 {
         // chapters: a thin mark each; the loop: its two ends
@@ -879,7 +1004,14 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
         for e in ends {
             ui.cv.fill(R::new(track.x + (track.w as f64 * (e / p.dur).clamp(0.0, 1.0)) as i32 - 1, sr.y - 3, 3, sr.h + 6), t.warn);
         }
-        ui.cv.fill(R::new(track.x + px - 2, sr.y, 4, sr.h), t.ember);
+        if ob {
+            // the knob: 14 px (18 while dragged), centred on the track
+            let kn = if p.seek_drag.is_some() { 18 } else { 14 };
+            let kr = R::new(track.x + px - kn / 2, track.y + (track.h - kn) / 2, kn, kn);
+            ui.cv.rounded(kr, kn / 2, orbit::tok(ui).roles.text);
+        } else {
+            ui.cv.fill(R::new(track.x + px - 2, sr.y, 4, sr.h), t.ember);
+        }
     }
     ui.zone(sr.inset(-4), Act::Seek, Cur::Pointer);
     // время под курсором
@@ -890,7 +1022,7 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
             let tw = ui.f.width(PX, &s) + 16;
             let tx = (track.x + (track.w as f64 * kk) as i32 - tw / 2).clamp(4, w - tw - 4);
             let tr = R::new(tx, r.y - 28, tw, 22);
-            ui.cv.pxbox(tr, &BoxStyle::new(t.panel, t.red));
+            panel(ui, tr, true, &BoxStyle::new(t.panel, t.red));
             ui.cv.text_center(ui.f, PX, tr, &s, t.text);
         }
     }
@@ -900,7 +1032,7 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
     let mut x = r.x + 8;
     let many = p.list.len() > 1;
     for (icon, a, on) in [("prev", "prev", many), (if p.paused { "play" } else { "pause" }, "play", p.loaded), ("next", "next", many)] {
-        ui.button(R::new(x, y, bs, bs), "", icon, if a == "play" { Tone::Primary } else { Tone::Ghost }, false, on, Act::Btn(a));
+        ibtn(ui, R::new(x, y, bs, bs), icon, if a == "play" { Tone::Primary } else { Tone::Ghost }, false, on, Act::Btn(a));
         x += bs + 2;
     }
     x += 8;
@@ -924,7 +1056,7 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
             rx += bs;
             continue;
         }
-        ui.button(R::new(rx, y, bs, bs), "", icon, Tone::Ghost, sel, on, Act::Btn(a));
+        ibtn(ui, R::new(rx, y, bs, bs), icon, Tone::Ghost, sel, on, Act::Btn(a));
         rx -= 2;
     }
     // скорость — надписью
@@ -932,7 +1064,7 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
     let sw = ui.f.width(PX, &sp) + 16;
     rx -= sw;
     if rx > left_end + 130 {
-        ui.button(R::new(rx, y, sw, bs), &sp, "", Tone::Ghost, (p.speed - 1.0).abs() > 0.01, p.loaded, Act::Btn("speed"));
+        chip(ui, R::new(rx, y, sw, bs), &sp, (p.speed - 1.0).abs() > 0.01, p.loaded, Act::Btn("speed"));
         rx -= 8;
     } else {
         rx += sw;
@@ -970,7 +1102,7 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
         let bw = ui.f.width(PX, &label) + 16;
         if rx - bw > left_end + 130 {
             rx -= bw;
-            ui.button(R::new(rx, y, bw, bs), &label, "", Tone::Ghost, sel, on, Act::Btn(a));
+            chip(ui, R::new(rx, y, bw, bs), &label, sel, on, Act::Btn(a));
             rx -= 8;
         }
     }
@@ -980,9 +1112,18 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
     if vx > left_end + 30 {
         let vr = R::new(vx, y + 9, vw, 12);
         let k = if p.mute { 0.0 } else { (p.volume / 100.0).clamp(0.0, 1.0) as f32 };
-        ui.cv.gauge(vr, 10, k, if p.volume > 100.0 { t.warn } else { t.red }, t.surface.lerp(t.border, 0.4), 2);
+        if ob {
+            let tr = R::new(vr.x, vr.y + (vr.h - 6) / 2, vr.w, 6);
+            ui.cv.rounded(tr, 3, t.surface_hi);
+            let fw = (tr.w as f32 * k).round() as i32;
+            if fw > 0 {
+                ui.cv.rounded(R::new(tr.x, tr.y, fw.max(6), tr.h), 3, if p.volume > 100.0 { t.warn } else { orbit::tok(ui).roles.accent });
+            }
+        } else {
+            ui.cv.gauge(vr, 10, k, if p.volume > 100.0 { t.warn } else { t.red }, t.surface.lerp(t.border, 0.4), 2);
+        }
         ui.zone(vr.inset(-4), Act::Vol, Cur::Pointer);
-        ui.button(R::new(vx - bs - 2, y, bs, bs), "", if p.mute || p.volume < 1.0 { "mute" } else { "speaker" }, Tone::Ghost, p.mute, true, Act::Btn("mute"));
+        ibtn(ui, R::new(vx - bs - 2, y, bs, bs), if p.mute || p.volume < 1.0 { "mute" } else { "speaker" }, Tone::Ghost, p.mute, true, Act::Btn("mute"));
     }
     // подсказка над кнопкой
     if let Some((mx, my)) = p.ptr {
@@ -993,7 +1134,7 @@ fn bottom(ui: &mut Ui, p: &P, w: i32, h: i32) {
                 let s = crate::i18n::tr(s);
                 let sw = ui.f.width(PX, s) + 18;
                 let tr = R::new(((mx as i32) - sw / 2).clamp(4, w - sw - 4), r.y - 28, sw, 22);
-                ui.cv.pxbox(tr, &BoxStyle::new(t.panel, t.red));
+                panel(ui, tr, true, &BoxStyle::new(t.panel, t.red));
                 ui.cv.text_center(ui.f, PX, tr, s, t.text);
             }
         }
@@ -1047,22 +1188,21 @@ fn chapters(ui: &mut Ui, p: &P, w: i32, h: i32) {
     let first = cur.saturating_sub(fit / 2).min(p.chapters.len() - fit);
     let pw = (w / 2).clamp(240, 380).min(w - 24);
     let r = R::new(12, 46, pw, 40 + fit as i32 * row);
-    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    panel(ui, r, false, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
     ui.zone(r, Act::Block, Cur::Default);
-    ui.cv.fill(R::new(r.x + 12, r.y + 15, 6, 6), t.red);
+    marker(ui, r.x + 12, r.y + 15);
     let head = crate::tf!("глава {} из {}", "chapter {} of {}", "capítulo {} de {}", cur + 1, p.chapters.len());
     ui.cv.text_in(ui.f, PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), &head, t.text);
     let mut y = r.y + 36;
     for i in first..first + fit {
         let line = R::new(r.x + 6, y, r.w - 12, row - 2);
         if i == cur {
-            ui.cv.fill(line, t.surface_hi);
-            ui.cv.fill(R::new(line.x, line.y, 3, line.h), t.red);
+            row_on(ui, line);
         }
         ui.zone(line, Act::Chap(i), Cur::Pointer);
         let hover = p.ptr.is_some_and(|(x, y)| line.contains(x, y));
         if hover && i != cur {
-            ui.cv.fill(line, t.surface);
+            row_off(ui, line);
         }
         let time = neri_px::clock(p.chapters[i].t);
         let tw = ui.f.width(PX, &time) + 8;
@@ -1089,9 +1229,9 @@ fn queue(ui: &mut Ui, p: &P, w: i32, h: i32) {
     let first = p.idx.saturating_sub(fit / 2).min(p.list.len().saturating_sub(fit));
     let pw = (w * 3 / 5).clamp(300, 460).min(w - 24);
     let r = R::new(12, 46, pw, 80 + fit as i32 * row);
-    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    panel(ui, r, false, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
     ui.zone(r, Act::Block, Cur::Default);
-    ui.cv.fill(R::new(r.x + 12, r.y + 15, 6, 6), t.red);
+    marker(ui, r.x + 12, r.y + 15);
     let head = crate::tf!("очередь: {} из {}", "queue: {} of {}", "fila: {} de {}", p.idx + 1, p.list.len());
     ui.cv.text_in(ui.f, PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), &head, t.text);
     let mut y = r.y + 36;
@@ -1100,28 +1240,27 @@ fn queue(ui: &mut Ui, p: &P, w: i32, h: i32) {
         let line = R::new(r.x + 6, y, r.w - 12, row - 2);
         let cur = i == p.idx;
         if cur {
-            ui.cv.fill(line, t.surface_hi);
-            ui.cv.fill(R::new(line.x, line.y, 3, line.h), t.red);
+            row_on(ui, line);
         }
         let btns = 3 * (bs + 2);
         let name = R::new(line.x, y, line.w - btns - 4, row - 2);
         ui.zone(name, Act::Q(i, "go"), Cur::Pointer);
         if !cur && p.ptr.is_some_and(|(x, yy)| name.contains(x, yy)) {
-            ui.cv.fill(line, t.surface);
+            row_off(ui, line);
         }
         ui.cv.text_in(ui.f, PX, R::new(name.x + 10, y, name.w - 10, row - 2), &format!("{}. {}", i + 1, entry_name(&p.list[i])), if cur { t.text } else { t.text_dim });
         let mut bx = line.right() - btns;
         for (icon, kind, on) in [("up", "up", i > 0), ("down", "down", i + 1 < p.list.len()), ("close", "del", !cur && p.list.len() > 1)] {
-            ui.button(R::new(bx, y, bs, row - 2), "", icon, Tone::Ghost, false, on, Act::Q(i, kind));
+            ibtn(ui, R::new(bx, y, bs, row - 2), icon, Tone::Ghost, false, on, Act::Q(i, kind));
             bx += bs + 2;
         }
         y += row;
     }
     let by = r.bottom() - 36;
     let sw = ui.w(PX, &crate::i18n::tr("сохранить")) + 36;
-    ui.button(R::new(r.x + 10, by, sw, 28), &crate::i18n::tr("сохранить"), "save", Tone::Ghost, false, true, Act::Btn("qsave"));
+    chip(ui, R::new(r.x + 10, by, sw, 28), &crate::i18n::tr("сохранить"), false, true, Act::Btn("qsave"));
     let ow = ui.w(PX, &crate::i18n::tr("открыть список")) + 36;
-    ui.button(R::new(r.x + 18 + sw, by, ow, 28), &crate::i18n::tr("открыть список"), "folder", Tone::Ghost, false, true, Act::Btn("qopen"));
+    chip(ui, R::new(r.x + 18 + sw, by, ow, 28), &crate::i18n::tr("открыть список"), false, true, Act::Btn("qopen"));
 }
 
 /// the equalizer presets as a plain list, and the gapless switch
@@ -1130,28 +1269,27 @@ fn sound(ui: &mut Ui, p: &P, w: i32) {
     let row = 26;
     let pw = (w / 2).clamp(260, 360).min(w - 24);
     let r = R::new(12, 46, pw, 80 + Eq::ALL.len() as i32 * row);
-    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    panel(ui, r, false, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
     ui.zone(r, Act::Block, Cur::Default);
-    ui.cv.fill(R::new(r.x + 12, r.y + 15, 6, 6), t.red);
+    marker(ui, r.x + 12, r.y + 15);
     ui.cv.text_in(ui.f, PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), &crate::i18n::tr("эквалайзер"), t.text);
     let mut y = r.y + 36;
     for (i, e) in Eq::ALL.iter().enumerate() {
         let line = R::new(r.x + 6, y, r.w - 12, row - 2);
         let cur = *e == p.eq;
         if cur {
-            ui.cv.fill(line, t.surface_hi);
-            ui.cv.fill(R::new(line.x, line.y, 3, line.h), t.red);
+            row_on(ui, line);
         }
         ui.zone(line, Act::Eq(i), Cur::Pointer);
         if !cur && p.ptr.is_some_and(|(x, yy)| line.contains(x, yy)) {
-            ui.cv.fill(line, t.surface);
+            row_off(ui, line);
         }
         ui.cv.text_in(ui.f, PX, R::new(line.x + 10, y, line.w - 10, row - 2), &crate::i18n::tr(e.label()), if cur { t.text } else { t.text_dim });
         y += row;
     }
     let label = if p.prefs.gapless { crate::i18n::tr("без пауз между треками: да") } else { crate::i18n::tr("без пауз между треками: нет") };
     let gw = (ui.w(PX, &label) + 24).min(r.w - 20);
-    ui.button(R::new(r.x + 10, r.bottom() - 36, gw, 28), &label, "", Tone::Ghost, p.prefs.gapless, true, Act::Btn("gapless"));
+    chip(ui, R::new(r.x + 10, r.bottom() - 36, gw, 28), &label, p.prefs.gapless, true, Act::Btn("gapless"));
 }
 
 /// rows the library list shows at this height
@@ -1175,14 +1313,14 @@ fn library(ui: &mut Ui, p: &P, w: i32, h: i32) {
     let fit = lib_rows(h);
     let pw = (w * 3 / 5).clamp(320, 520).min(w - 24);
     let r = R::new(12, 46, pw, 96 + fit as i32 * row);
-    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    panel(ui, r, false, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
     ui.zone(r, Act::Block, Cur::Default);
     // tabs
     let mut x = r.x + 10;
     for (i, (label, a)) in [("альбомы", "libalbums"), ("исполнители", "libartists"), ("папки", "libfolders")].iter().enumerate() {
         let l = crate::i18n::tr(label);
         let bw = ui.w(PX, l) + 22;
-        ui.button(R::new(x, r.y + 8, bw, 28), l, "", Tone::Ghost, p.lib_tab as usize == i, true, Act::Btn(a));
+        chip(ui, R::new(x, r.y + 8, bw, 28), l, p.lib_tab as usize == i, true, Act::Btn(a));
         x += bw + 4;
     }
     let total = lib_len(p);
@@ -1222,17 +1360,16 @@ fn library(ui: &mut Ui, p: &P, w: i32, h: i32) {
                 _ => (p.prefs.library[i].to_string_lossy().into_owned(), Act::Lib(i, "folder"), false),
             };
             if cur {
-                ui.cv.fill(line, t.surface_hi);
-                ui.cv.fill(R::new(line.x, line.y, 3, line.h), t.red);
+                row_on(ui, line);
             }
             let name = R::new(line.x, y, if p.lib_tab == 2 { line.w - bs - 6 } else { line.w }, row - 2);
             ui.zone(name, act, Cur::Pointer);
             if !cur && p.ptr.is_some_and(|(mx, my)| name.contains(mx, my)) {
-                ui.cv.fill(line, t.surface);
+                row_off(ui, line);
             }
             ui.cv.text_in(ui.f, PX, R::new(name.x + 10, y, name.w - 14, row - 2), &label, if cur { t.text } else { t.text_dim });
             if p.lib_tab == 2 {
-                ui.button(R::new(line.right() - bs - 2, y, bs, row - 2), "", "close", Tone::Ghost, false, true, Act::Lib(i, "remove"));
+                ibtn(ui, R::new(line.right() - bs - 2, y, bs, row - 2), "close", Tone::Ghost, false, true, Act::Lib(i, "remove"));
             }
         }
         if total > fit {
@@ -1248,7 +1385,7 @@ fn library(ui: &mut Ui, p: &P, w: i32, h: i32) {
         let by = r.bottom() - 38;
         let l = crate::i18n::tr("добавить папку");
         let bw = ui.w(PX, l) + 36;
-        ui.button(R::new(r.x + 10, by, bw, 28), l, "plus", Tone::Ghost, false, true, Act::Btn("libadd"));
+        chip(ui, R::new(r.x + 10, by, bw, 28), l, false, true, Act::Btn("libadd"));
     } else if p.lib_skipped > 0 {
         let s = crate::tf!("не прочитано папок: {}", "folders that could not be read: {}", "pastas ilegíveis: {}", p.lib_skipped);
         ui.cv.text_in(ui.f, PX, R::new(r.x + 14, r.bottom() - 30, r.w - 28, 22), &s, t.warn);
@@ -1280,9 +1417,9 @@ fn info(ui: &mut Ui, p: &P, w: i32) {
     let vw = rows.iter().map(|(_, v)| ui.f.width(PX, v)).max().unwrap_or(0);
     let iw = (14 + kw + vw + 12).clamp(320, 460).min(w - 24);
     let r = R::new(w - iw - 12, 46, iw, 40 + rows.len() as i32 * 24);
-    ui.cv.pxbox(r, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
+    panel(ui, r, false, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
     ui.zone(r, Act::Block, Cur::Default);
-    ui.cv.fill(R::new(r.x + 12, r.y + 15, 6, 6), t.red);
+    marker(ui, r.x + 12, r.y + 15);
     ui.text_in(PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), "сведения", t.text);
     let mut y = r.y + 36;
     for (k, val) in rows {

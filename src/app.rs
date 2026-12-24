@@ -467,6 +467,7 @@ impl App {
         if self.p.look.stale() {
             let font = self.p.look.font("view").to_string();
             self.p.look = crate::look::Look::load("play");
+            neri_px::motion::set_enabled(self.p.look.motion.enabled);
             if self.p.look.font("view") != font {
                 self.fonts = Fonts::with(self.p.look.font("view"));
             }
@@ -573,7 +574,9 @@ impl App {
         self.dirty = false;
         let (w, h) = (self.p.w, self.p.h);
         let (pw, ph) = if self.hidpi.is_none() || self.scale == 1.0 { (w, h) } else { neri_px::gfx::phys(w, h, self.scale) };
-        let up = (pw, ph) != (w, h);
+        // Orbit draws its interface straight into the physical buffer (Canvas::scaled): text in the screen's own resolution, sharp at 1.25, 1.5, 2
+        let direct = (pw, ph) != (w, h) && neri_px::orbit::on();
+        let up = (pw, ph) != (w, h) && !direct;
         let need = (pw * ph * 4) as usize;
         if self.pool.as_ref().map(|p| p.len() < need).unwrap_or(true) {
             self.pool = SlotPool::new(need * 2, &self.shm).ok();
@@ -612,7 +615,7 @@ impl App {
             } else {
                 out
             };
-            let mut ui = Ui { cv: Canvas::new(buf, w, h), f: &mut self.fonts, ic: &mut self.icons, t: self.p.look.theme, zones: vec![], ptr: self.p.ptr, down: self.press_act.is_some(), anim: false, blink: true, tr: crate::i18n::tr };
+            let mut ui = Ui { cv: if direct { Canvas::scaled(buf, w, h, self.scale as f32) } else { Canvas::new(buf, w, h) }, f: &mut self.fonts, ic: &mut self.icons, t: self.p.look.theme, zones: vec![], ptr: self.p.ptr, down: self.press_act.is_some(), anim: false, blink: true, tr: crate::i18n::tr };
             self.reader.begin();
             drew = crate::play::draw(&mut ui, &self.p, w, h, !video);
             self.zones = std::mem::take(&mut ui.zones);
