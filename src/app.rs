@@ -545,6 +545,16 @@ impl App {
                         }
                     });
                 }
+                Fx::OpenMedia => {
+                    let tx = self.qio.clone();
+                    std::thread::spawn(move || {
+                        let o = std::process::Command::new("neri-files").args(["--pick", "open", "--multiple", "--filter", "Media|video/*;audio/*", "--folder"]).arg(crate::queue::start_dir()).output();
+                        let l: Vec<std::path::PathBuf> = o.ok().map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty()).map(std::path::PathBuf::from).collect()).unwrap_or_default();
+                        if !l.is_empty() {
+                            let _ = tx.send(Qio::Opened(Ok(l)));
+                        }
+                    });
+                }
                 Fx::QueueOpen => {
                     let tx = self.qio.clone();
                     std::thread::spawn(move || {
@@ -676,6 +686,26 @@ impl App {
         let p = &mut self.p;
         p.active_at = Instant::now();
         let step = if s { 1.0 } else if c { 30.0 } else { 5.0 };
+        // the danger card owns the keyboard while it is open
+        if let Some((_, cf)) = p.confirm.as_mut() {
+            use neri_px::states::{Key, Verdict};
+            let k = match e.keysym {
+                Keysym::Escape => Some(Key::Esc),
+                Keysym::Return | Keysym::KP_Enter => Some(Key::Enter),
+                Keysym::Tab | Keysym::ISO_Left_Tab => Some(Key::Tab),
+                Keysym::Left => Some(Key::Left),
+                Keysym::Right => Some(Key::Right),
+                _ => None,
+            };
+            match k.map(|k| cf.key(k)) {
+                Some(Verdict::Cancel) => p.btn("rm_no"),
+                Some(Verdict::Accept) => p.btn("rm_yes"),
+                _ => {}
+            }
+            self.effects();
+            self.dirty = true;
+            return;
+        }
         match e.keysym {
             Keysym::Escape => {
                 if p.panel_open() {
@@ -850,7 +880,7 @@ impl App {
                                 Act::Q(i, "down") => self.p.queue_move(i, 1),
                                 Act::Q(i, "del") => self.p.queue_remove(i),
                                 Act::Lib(i, k @ ("album" | "artist")) => self.p.lib_play(k, i),
-                                Act::Lib(i, "remove") => self.p.lib_remove_folder(i),
+                                Act::Lib(i, "remove") => self.p.confirm = Some((i, neri_px::states::Confirm::default())),
                                 Act::Eq(i) => {
                                     if let Some(e) = crate::extras::Eq::ALL.get(i) {
                                         self.p.set_eq(*e);

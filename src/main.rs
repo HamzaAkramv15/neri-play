@@ -111,14 +111,14 @@ fn shot(args: &[String]) -> i32 {
     let mut ic = icons::Icons::new("");
     let mut bad = 0;
     let t = look.theme;
-    for target in ["video", "paused", "info", "music", "error", "chapters", "queue", "sound", "library"] {
+    for target in ["video", "paused", "info", "music", "error", "chapters", "queue", "sound", "library", "no-files", "denied", "offline", "output", "loading", "confirm"] {
         let list = vec![PathBuf::from("/home/me/Videos/Pixel Days — 02.mkv"), PathBuf::from("/home/me/Videos/Pixel Days — 03.mkv")];
         let mut p = play::P::new(look.clone(), list, 0);
         p.born = std::time::Instant::now() - std::time::Duration::from_secs(5);
         p.w = 1000;
         p.h = 600;
         p.loaded = true;
-        p.video = target != "music" && target != "error";
+        p.video = !matches!(target, "music" | "error" | "no-files" | "denied" | "offline" | "output" | "loading" | "confirm");
         p.dur = 1504.0;
         p.pos = 612.0;
         p.cache = 40.0;
@@ -142,6 +142,20 @@ fn shot(args: &[String]) -> i32 {
                 p.vcodec.clear();
             }
             "error" => p.err = Some("unrecognized file format".into()),
+            "no-files" => {
+                p.list.clear();
+                p.err = Some("нет файлов".into());
+            }
+            "denied" => p.err = Some("Permission denied".into()),
+            "offline" => p.err = Some("HTTP error 503 Service Unavailable".into()),
+            "output" => p.err = Some("audio/video output initialization failed".into()),
+            "loading" => p.loaded = false,
+            "confirm" => {
+                p.prefs.library = vec![PathBuf::from("/home/me/Music"), PathBuf::from("/mnt/disk/Albums")];
+                p.lib_tab = 2;
+                p.lib_panel = true;
+                p.confirm = Some((0, neri_px::states::Confirm::default()));
+            }
             "queue" => {
                 p.list = ["Night Drive.flac", "Slow Tide.flac", "Glass Rooms.mp3", "https://radio.example/stream", "Last Train Home.ogg"].iter().map(|n| PathBuf::from(format!("/home/me/Music/{n}"))).collect();
                 p.list[3] = PathBuf::from("https://radio.example/stream");

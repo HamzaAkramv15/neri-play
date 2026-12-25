@@ -6,6 +6,7 @@ use crate::font::PX;
 use crate::gfx::{BoxStyle, R};
 use crate::ui::{Cur, Tone};
 use neri_px::orbit;
+use neri_px::states::{self, Ask, Confirm, Size, State};
 use std::path::{Path, PathBuf};
 use crate::extras::{self, AbLoop, Chapter, Eq, Prefs, Sleep, Speeds};
 use std::time::Instant;
@@ -43,6 +44,8 @@ pub enum Fx {
     /// ask for a playlist file and save the queue there / read one
     QueueSave,
     QueueOpen,
+    /// ask for video or music files to open (the empty screen's button)
+    OpenMedia,
     /// scan these folders for music
     LibScan(Vec<PathBuf>),
     /// ask for a music folder
@@ -97,6 +100,8 @@ pub struct P {
     pub sub_delay: f64,
     pub queue_panel: bool,
     pub lib_panel: bool,
+    /// the danger card before a music folder leaves the library: which folder, and the focus
+    pub confirm: Option<(usize, Confirm)>,
     pub cover_cache: Option<(PathBuf, Option<PathBuf>)>,
     pub lib: crate::library::Library,
     /// 0 albums, 1 artists, 2 folders
@@ -170,6 +175,7 @@ impl P {
             sub_delay: 0.0,
             queue_panel: false,
             lib_panel: false,
+            confirm: None,
             cover_cache: None,
             lib: Default::default(),
             lib_tab: 0,
@@ -555,6 +561,19 @@ impl P {
         self.active_at = Instant::now();
         match a {
             "close" => self.fx.push(Fx::Close),
+            "open" => self.fx.push(Fx::OpenMedia),
+            // the error screen: play this file again
+            "retry" => {
+                self.err = None;
+                self.loaded = false;
+                self.cmd(&["playlist-play-index", &self.idx.to_string()]);
+            }
+            "rm_yes" => {
+                if let Some((i, _)) = self.confirm.take() {
+                    self.lib_remove_folder(i);
+                }
+            }
+            "rm_no" => self.confirm = None,
             "play" => self.cmd(&["cycle", "pause"]),
             "prev" => self.go(-1),
             "next" => self.go(1),
@@ -803,6 +822,30 @@ pub fn explain_error(raw: &str) -> String {
     }
 }
 
+/// the screen of a file that does not play: what happened, why, and the one next step (never a bare line)
+fn problem(ui: &mut Ui, p: &P, raw: &str, area: R) {
+    let size = if area.h < 360 { Size::Compact } else { Size::Full };
+    let more = p.idx + 1 < p.list.len();
+    let l = raw.to_lowercase();
+    let any = |ks: &[&str]| ks.iter().any(|k| l.contains(k));
+    let why = explain_error(raw);
+    let next = || if more { ("следующий файл", Act::Btn("next")) } else { ("открыть другой файл", Act::Btn("open")) };
+    let s = if p.list.is_empty() {
+        State::empty("play", "нет файлов", "открой видео, музыку или список").action("открыть файл", Act::Btn("open"))
+    } else if any(&["permission denied"]) {
+        let (lb, a) = next();
+        State::unavailable("lock", "нет доступа к файлу", &why).action(lb, a)
+    } else if any(&["http error", "connection", "network", "timed out", "could not resolve", "protocol not found"]) {
+        State::offline("нет связи", &why).action("повторить", Act::Btn("retry"))
+    } else if any(&["audio/video output", "output initialization", "init failed", "vo/gpu", "ao/"]) {
+        State::error("нет вывода картинки или звука", &why).action("повторить", Act::Btn("retry"))
+    } else {
+        let (lb, a) = next();
+        State::error("не открывается", &why).action(lb, a)
+    };
+    states::show(ui, area, s.size(size));
+}
+
 /// интерфейс поверх кадра. `bg` — кадра нет (музыка без обложки, загрузка, ошибка): фон темы
 /// true — на холсте что-то нарисовано (false: панели спрятаны, поверх кадра видео пусто)
 pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
@@ -814,31 +857,20 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
     let mut drew = bg;
     if bg {
         ui.cv.clear(t.bg.alpha(t.glass.max(0.92)));
-        let (icon, msg) = match &p.err {
-            Some(e) => ("screen", explain_error(e)),
-            None if !p.loaded => {
-                let dots = ".".repeat(1 + (p.born.elapsed().as_millis() / 250 % 3) as usize);
-                ui.anim = true;
-                ("screen", format!("{}{dots}", crate::i18n::tr("открываю")))
+        let area = R::new(0, 0, w, h);
+        match &p.err {
+            Some(e) => problem(ui, p, e, area),
+            None if !p.loaded => states::loading_state(ui, R::new(0, (h / 2 - 130).max(50), w, 260), "открываю…"),
+            None => {
+                let cell = (h / 60).clamp(4, 10);
+                if orbit::on() {
+                    orbit::glyph(ui, "music", R::new(w / 2 - 24, h / 2 - 7 * cell - 24, 48, 48), 32, orbit::tok(ui).roles.accent);
+                } else {
+                    ui.cv.icon("music", w / 2 - 7 * cell / 2, h / 2 - 7 * cell - 24, cell, t.border.lerp(t.red, 0.5));
+                }
+                ui.cv.text_center(ui.f, PX, R::new(0, h / 2 + 4, w, 22), &p.name(), t.text);
+                ui.cv.text_center(ui.f, PX, R::new(0, h / 2 + 30, w, 20), &p.artist, t.text_faint);
             }
-            None => ("music", p.artist.clone()),
-        };
-        let cell = (h / 60).clamp(4, 10);
-        ui.cv.icon(icon, w / 2 - 7 * cell / 2, h / 2 - 7 * cell - 24, cell, t.border.lerp(t.red, 0.5));
-        if p.loaded && p.err.is_none() {
-            ui.cv.text_center(ui.f, PX, R::new(0, h / 2 + 4, w, 22), &p.name(), t.text);
-        }
-        if p.err.is_some() {
-            // что не открылось, чем объясняется и что делать дальше
-            ui.cv.text_center(ui.f, PX, R::new(0, h / 2 + 4, w, 22), &crate::i18n::tr("не открывается"), t.text);
-            let wrapped = ui.f.wrap(PX, &msg, (w - 80).max(200), 3);
-            for (i, line) in wrapped.iter().enumerate() {
-                ui.cv.text_center(ui.f, PX, R::new(0, h / 2 + 30 + 20 * i as i32, w, 20), line, t.text_faint);
-            }
-            let hint = if p.idx + 1 < p.list.len() { crate::i18n::tr("PageDown или N — следующий файл") } else { crate::i18n::tr("Esc или Q — закрыть") };
-            ui.cv.text_center(ui.f, PX, R::new(0, h / 2 + 30 + 20 * wrapped.len() as i32 + 12, w, 20), &hint, t.text_dim);
-        } else {
-            ui.cv.text_center(ui.f, PX, R::new(0, h / 2 + 30, w, 20), &msg, t.text_faint);
         }
     }
     ui.zone(R::new(0, 0, w, h), Act::Bg, Cur::Default);
@@ -897,6 +929,13 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
             ui.cv.text_in(ui.f, PX, R::new(r.x + 26, r.y, r.w - 32, r.h), s, t.text);
             ui.anim = true;
         }
+    }
+    if let Some((i, c)) = &p.confirm {
+        let name = p.prefs.library.get(*i).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let line = crate::tf!("«{}» уйдёт из библиотеки; сами файлы останутся на месте", "“{}” leaves the library; the files stay where they are", "“{}” sai da biblioteca; os arquivos continuam onde estão", name);
+        let ask = Ask { icon: "folder", title: "убрать папку из библиотеки?", consequence: &line, danger: "убрать", safe: "оставить" };
+        states::confirm_overlay(ui, R::new(0, 0, w, h), &ask, c.focus, Act::Btn("rm_yes"), Act::Btn("rm_no"));
+        drew = true;
     }
     if orbit::on() {
         // the shared Window reveal: fade in and grow from 0.92 about the centre
