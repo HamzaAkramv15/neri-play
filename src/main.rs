@@ -31,7 +31,7 @@ fn main() {
             return;
         }
         Some("-h") | Some("--help") => {
-            println!("neri-play [FILE|DIR|URL…] | install | uninstall | deps | shot [-o DIR] [--lang en]\n\nkeys: space pause · ←/→ 5 s (shift 1 s, ctrl 30 s) · ↑/↓ volume · f fullscreen · m mute\n      n/p next/previous · [ ] speed · t sleep timer · b A-B loop · h chapters · u queue · g equalizer · z/Z subtitle delay · a audio · s subtitles · l repeat · x pixel scaling\n      c save frame · , . frame step · 1…9 jump to 10…90 % · i details · q quit");
+            println!("neri-play [FILE|DIR|URL…] | install | uninstall | deps | shot [-o DIR] [--lang en]\n\nkeys: space pause · ←/→ 5 s (shift 1 s, ctrl 30 s) · ↑/↓ volume · f fullscreen · m mute\n      n/p next/previous · [ ] speed · t sleep timer · b A-B loop · h chapters · o library · u queue · g equalizer · z/Z subtitle delay · a audio · s subtitles · l repeat · x pixel scaling\n      c save frame · , . frame step · 1…9 jump to 10…90 % · i details · q quit");
             return;
         }
         Some("shot") => std::process::exit(shot(&args[1..])),
