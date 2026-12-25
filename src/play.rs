@@ -728,7 +728,8 @@ fn row_on(ui: &mut Ui, line: R) {
     if orbit::on() {
         orbit::select(ui, line, true);
     } else {
-        row_on(ui, line);
+        let t = ui.t;
+        ui.cv.fill(line, t.surface_hi);
     }
 }
 
@@ -756,7 +757,7 @@ fn ibtn(ui: &mut Ui, r: R, icon: &str, tone: Tone, sel: bool, on: bool, act: Act
         let d = r.inset((pr * 2.0).round() as i32);
         let fill = if !on { k.roles.accent.alpha(0.4) } else if hov { k.roles.accent.lerp(neri_px::theme::WHITE, 0.18) } else { k.roles.accent };
         ui.cv.rounded(d, d.h / 2, fill);
-        orbit::glyph(ui, orbit::menu_icon(icon), d, 16, k.on_accent);
+        orbit::glyph_fill(ui, orbit::menu_icon(icon), d, 16, k.on_accent);
         if on {
             ui.zone(r, act, Cur::Pointer);
         }
