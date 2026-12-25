@@ -75,6 +75,10 @@ by commas.
 
 A `.m3u` or `.m3u8` file given to `neri-play` (or opened from Files) becomes the queue; relative paths are relative to the playlist.
 
+| O | the music library: choose folders on the "folders" tab (Files' dialog, local folders only, kept in the same `prefs` file), then browse **albums** or **artists** and click to play (it replaces the queue); the wheel scrolls |
+
+The library reads tags from mp3 (ID3v2.3/2.4) and FLAC (Vorbis comments) itself; for other formats, and wherever a tag is missing, it uses the folder layout `Artist/Album/Track` (a single folder level is an album with an unknown artist; "CD 2" folders are not albums). An "album artist" tag keeps a compilation together. Hidden folders are skipped and links to folders are not followed. A `cover.jpg`, `folder.png` or similar beside the files is passed to MPRIS (`mpris:artUrl`), so the shell's widget can show it; embedded pictures and drawing covers in the window are not done yet.
+
 The speed you set with `[`, `]` or Backspace is remembered for the folder (in
 `~/.local/state/neri/play/speeds.tsv`) and used the next time something from that folder plays;
 normal speed is not stored. The sleep timer lives for the run only.
