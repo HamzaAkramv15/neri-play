@@ -1298,10 +1298,10 @@ fn queue(ui: &mut Ui, p: &P, w: i32, h: i32) {
         y += row;
     }
     let by = r.bottom() - 36;
-    let sw = ui.w(PX, &crate::i18n::tr("сохранить")) + 36;
-    chip(ui, R::new(r.x + 10, by, sw, 28), &crate::i18n::tr("сохранить"), false, true, Act::Btn("qsave"));
-    let ow = ui.w(PX, &crate::i18n::tr("открыть список")) + 36;
-    chip(ui, R::new(r.x + 18 + sw, by, ow, 28), &crate::i18n::tr("открыть список"), false, true, Act::Btn("qopen"));
+    let sw = ui.w(PX, crate::i18n::tr("сохранить")) + 36;
+    chip(ui, R::new(r.x + 10, by, sw, 28), crate::i18n::tr("сохранить"), false, true, Act::Btn("qsave"));
+    let ow = ui.w(PX, crate::i18n::tr("открыть список")) + 36;
+    chip(ui, R::new(r.x + 18 + sw, by, ow, 28), crate::i18n::tr("открыть список"), false, true, Act::Btn("qopen"));
 }
 
 /// the equalizer presets as a plain list, and the gapless switch
@@ -1313,7 +1313,7 @@ fn sound(ui: &mut Ui, p: &P, w: i32) {
     panel(ui, r, false, &BoxStyle::new(t.panel.alpha(0.96), t.border).shadow(4));
     ui.zone(r, Act::Block, Cur::Default);
     marker(ui, r.x + 12, r.y + 15);
-    ui.cv.text_in(ui.f, PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), &crate::i18n::tr("эквалайзер"), t.text);
+    ui.cv.text_in(ui.f, PX, R::new(r.x + 24, r.y + 6, r.w - 30, 24), crate::i18n::tr("эквалайзер"), t.text);
     let mut y = r.y + 36;
     for (i, e) in Eq::ALL.iter().enumerate() {
         let line = R::new(r.x + 6, y, r.w - 12, row - 2);
@@ -1325,12 +1325,12 @@ fn sound(ui: &mut Ui, p: &P, w: i32) {
         if !cur && p.ptr.is_some_and(|(x, yy)| line.contains(x, yy)) {
             row_off(ui, line);
         }
-        ui.cv.text_in(ui.f, PX, R::new(line.x + 10, y, line.w - 10, row - 2), &crate::i18n::tr(e.label()), if cur { t.text } else { t.text_dim });
+        ui.cv.text_in(ui.f, PX, R::new(line.x + 10, y, line.w - 10, row - 2), crate::i18n::tr(e.label()), if cur { t.text } else { t.text_dim });
         y += row;
     }
     let label = if p.prefs.gapless { crate::i18n::tr("без пауз между треками: да") } else { crate::i18n::tr("без пауз между треками: нет") };
-    let gw = (ui.w(PX, &label) + 24).min(r.w - 20);
-    chip(ui, R::new(r.x + 10, r.bottom() - 36, gw, 28), &label, p.prefs.gapless, true, Act::Btn("gapless"));
+    let gw = (ui.w(PX, label) + 24).min(r.w - 20);
+    chip(ui, R::new(r.x + 10, r.bottom() - 36, gw, 28), label, p.prefs.gapless, true, Act::Btn("gapless"));
 }
 
 /// rows the library list shows at this height
