@@ -39,7 +39,7 @@ fn id3_text(body: &[u8]) -> String {
                 [0xfe, 0xff, rest @ ..] => (true, rest),
                 d => (*enc == 2, d),
             };
-            let u: Vec<u16> = data.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+            let u: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
             String::from_utf16_lossy(&u)
         }
         3 => String::from_utf8_lossy(data).into_owned(),
@@ -303,7 +303,7 @@ impl Library {
             });
         }
         // unknown artists last; otherwise by name, then album name
-        albums.sort_by(|a, b| (a.artist.is_empty(), key(&a.artist), key(&a.name)).cmp(&(b.artist.is_empty(), key(&b.artist), key(&b.name))));
+        albums.sort_by_key(|a| (a.artist.is_empty(), key(&a.artist), key(&a.name)));
         let mut by_artist: Vec<Artist> = vec![];
         for (i, a) in albums.iter().enumerate() {
             match by_artist.last_mut() {

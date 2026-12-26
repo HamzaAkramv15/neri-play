@@ -77,6 +77,8 @@ struct Api {
     rc_free: unsafe extern "C" fn(*mut c_void),
 }
 
+// the target type of each transmute is the field of `Api` it fills; it is named once there
+#[allow(clippy::missing_transmute_annotations)]
 fn load() -> Result<Api, String> {
     let mut lib = std::ptr::null_mut();
     for name in ["libmpv.so.2", "libmpv.so.1", "libmpv.so"] {
