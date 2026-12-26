@@ -864,7 +864,8 @@ pub fn draw(ui: &mut Ui, p: &P, w: i32, h: i32, bg: bool) -> bool {
             None => {
                 let cell = (h / 60).clamp(4, 10);
                 if orbit::on() {
-                    orbit::glyph(ui, "music", R::new(w / 2 - 24, h / 2 - 7 * cell - 24, 48, 48), 32, orbit::tok(ui).roles.accent);
+                    // a 48 px note in its 64 box, standing on the same baseline as the title block below it (the pixel look draws a bigger one)
+                    orbit::glyph(ui, "music", R::new(w / 2 - 32, h / 2 - 76, 64, 64), 48, orbit::tok(ui).roles.accent);
                 } else {
                     ui.cv.icon("music", w / 2 - 7 * cell / 2, h / 2 - 7 * cell - 24, cell, t.border.lerp(t.red, 0.5));
                 }
